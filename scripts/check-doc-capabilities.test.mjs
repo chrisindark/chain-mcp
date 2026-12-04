@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   mkdtempSync,
   readFileSync,
@@ -11,6 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+
+import { testEvidenceProblem } from "./check-doc-capabilities.mjs";
 
 /**
  * Deterministic unit behavior for the capability checker. The checker is a plain
@@ -152,6 +155,98 @@ test("readmeCapabilityBullets extracts bolded bullet titles from the Core capabi
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("the checker exits non-zero when a registry entry drifts", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "doccap-"));
+  try {
+    const registry = join(tmp, "capability-evidence.json");
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        capabilities: [
+          {
+            id: "drifted",
+            doc: "README.md",
+            claim: "Contract compilation and execution:",
+            source: "packages/compiler/src/index.ts",
+            export: "compileOpenApi",
+            test: "docs/limitations.md",
+            testNeedle: "PostgreSQL is not implemented",
+          },
+        ],
+      }),
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "check-doc-capabilities.mjs")],
+      {
+        env: { ...process.env, DOC_CAP_REGISTRY: registry },
+        encoding: "utf8",
+      },
+    );
+
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stderr, /documented capability drift/);
+    assert.match(result.stderr, /executable test file/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("testEvidenceProblem accepts executable tests for code capabilities", () => {
+  const paths = [
+    "packages/core/tests/token-accounting.test.ts",
+    "packages/server/tests/http.test.ts",
+    "packages/cli/tests/quick-start.test.ts",
+    "packages/foo/tests/bar.spec.mjs",
+  ];
+  for (const path of paths) {
+    assert.equal(
+      testEvidenceProblem({ id: "cap", test: path }),
+      null,
+      `${path} should be valid test evidence`,
+    );
+  }
+});
+
+test("testEvidenceProblem rejects documentation as evidence for code capabilities", () => {
+  for (const path of ["docs/limitations.md", "API_REFERENCE.md", "notes.mdx"]) {
+    const problem = testEvidenceProblem({ id: "cap", test: path });
+    assert.match(problem ?? "", /capability "cap".*executable test file/);
+    assert.match(problem ?? "", /docOnly/);
+  }
+});
+
+test("testEvidenceProblem rejects paths that are not test files", () => {
+  const problem = testEvidenceProblem({
+    id: "cap",
+    test: "packages/foo/src/index.ts",
+  });
+  assert.match(problem ?? "", /does not look like a test file/);
+});
+
+test("testEvidenceProblem requires markdown evidence for docOnly capabilities", () => {
+  assert.equal(
+    testEvidenceProblem({
+      id: "missing",
+      test: "docs/limitations.md",
+      docOnly: true,
+    }),
+    null,
+  );
+  const problem = testEvidenceProblem({
+    id: "missing",
+    test: "packages/foo/tests/bar.test.ts",
+    docOnly: true,
+  });
+  assert.match(problem ?? "", /must be a markdown doc/);
+});
+
+test("testEvidenceProblem leaves missing test paths to the presence check", () => {
+  assert.equal(testEvidenceProblem({ id: "cap" }), null);
+  assert.equal(testEvidenceProblem({ id: "cap", test: "" }), null);
 });
 
 /** Source-symbol check (mirrors the checker's own logic) over a raw text buffer. */

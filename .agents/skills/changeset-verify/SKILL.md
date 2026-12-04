@@ -35,7 +35,8 @@ If your change adds or alters a capability listed in `README.md` or major docs:
   - `export`: The exact exported symbol name.
   - `test`: The test file verifying the behavior.
   - `testNeedle`: An exact substring in the test file verifying execution.
-- Validate with: `pnpm docs:check`
+- `test` must be an executable test (`tests/` path or `*.test.*`/`*.spec.*`), not a markdown doc. Only a negative claim with `"docOnly": true` may cite documentation.
+- Validate with: `pnpm docs:check`; it exits non-zero on any drift.
 
 ## 3. Full Quality Gate Verification
 
