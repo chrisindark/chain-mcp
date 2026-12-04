@@ -540,6 +540,14 @@ list/diff/approve/reject proposal workflow. Three registry entries
 tie the page to the M14 command tests, raising `pnpm docs:check` to 18
 capabilities. Documentation-only; no behavior changed.
 
+The last unindexed surfaces are now covered too: `chainmcp doctor` has a
+configuration-triage section in `docs/troubleshooting.md` and finally appears
+in `--help` (it shipped undocumented there), and `chainmcp eject` has
+`docs/eject.md` covering revision resolution, curation, destination-policy
+validation, output layout, and limits, plus a row in the generated-server
+command matrix. Registry entries `cli-doctor` and `gateway-eject-standalone`
+bring `pnpm docs:check` to 20 capabilities.
+
 **Exit criteria:** an external agent can analyze tool telemetry, propose a response projection, and have the operator approve the change as a reversible gateway revision. Verified in `0.8.0`.
 
 ### Milestone 15: `v1.0.0` — Enterprise Release Gates & Production Hardening

@@ -145,6 +145,7 @@ These are initial architectural choices and may change through documented archit
 - `docs/declarative-admin.md`: self-hosted admin API and console for validating, previewing, and publishing descriptors
 - `docs/studio.md`: `chainmcp studio` Web Studio — curation, projection testing, telemetry, diagnostics, proposals, and client snippets
 - `docs/meta-mcp.md`: `chainmcp agent-server` Meta-MCP tools, `chainmcp diagnostics` telemetry hints, and `chainmcp proposals` HITL approval
+- `docs/eject.md`: `chainmcp eject` — turning a curated gateway contract into a standalone server
 - `docs/supported-versions.md`: supported version matrix and lifecycle policy
 - `docs/migration-and-rollback.md`: upgrade and rollback procedures
 - `docs/troubleshooting.md`: error codes, diagnosis, and operational troubleshooting
@@ -196,6 +197,8 @@ node packages/cli/dist/bin.js serve --transport http --port 3333 # Serves Stream
 node packages/cli/dist/bin.js dev                         # Fast authoring loop; loads dist/tools.js or src/tools.ts
 node packages/cli/dist/bin.js gateway serve               # Starts dynamic multi-contract gateway server
 node packages/cli/dist/bin.js export --output ./dist-srv --local-deps /path/to/chain-mcp  # Exports a portable standalone server
+node packages/cli/dist/bin.js eject --contract petstore --local-deps /path/to/chain-mcp   # Ejects a curated gateway contract to a standalone server
+node packages/cli/dist/bin.js doctor                      # Validates config and reports the auth posture
 node packages/cli/dist/bin.js config explain              # Prints resolved config with secrets redacted
 ```
 

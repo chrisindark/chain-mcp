@@ -41,6 +41,7 @@ Commands:
   agent-server Run agent-callable Meta-MCP server (stdio or http) for coding agents
   diagnostics  Analyze telemetry events and surface actionable optimization hints
   proposals Manage Human-in-the-Loop (HITL) agent proposals (list, diff, approve, reject)
+  doctor    Validate configuration and report the inbound authentication posture
 
 Options:
   --version, -v   Show CLI version
@@ -176,6 +177,10 @@ Command options:
     --comment <text>     Operator approval comment
     --reason <text>      Operator rejection reason
     --json               Emit output as JSON
+
+  doctor:
+    --config <path>      Path to chainmcp.config.yaml
+    --json               Emit check results as JSON
 `;
 
 function asString(val: unknown): string | undefined {

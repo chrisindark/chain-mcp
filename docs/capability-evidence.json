@@ -165,6 +165,24 @@
       "testNeedle": "M14-4"
     },
     {
+      "id": "gateway-eject-standalone",
+      "doc": "docs/eject.md",
+      "claim": "ejected server matches the tool set and policies that agents were actually",
+      "source": "packages/cli/src/commands/eject.ts",
+      "export": "ejectCommand",
+      "test": "packages/cli/tests/eject.test.ts",
+      "testNeedle": "M14-1: Stage in Gateway, Eject to Standalone"
+    },
+    {
+      "id": "cli-doctor",
+      "doc": "docs/troubleshooting.md",
+      "claim": "The command validates the configuration file and reports the inbound",
+      "source": "packages/cli/src/commands/doctor.ts",
+      "export": "doctorCommand",
+      "test": "packages/cli/tests/admin-doctor.test.ts",
+      "testNeedle": "reports success with auth details when valid configuration is loaded"
+    },
+    {
       "id": "sql-not-implemented",
       "doc": "README.md",
       "claim": "PostgreSQL is not implemented and no database metadata store ships today",
