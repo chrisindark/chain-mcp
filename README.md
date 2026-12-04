@@ -143,6 +143,8 @@ These are initial architectural choices and may change through documented archit
 - `docs/getting-started.md`: runnable end-to-end example and Inspector commands
 - `docs/declarative-tools.md`: versioned declarative HTTP tool descriptors and their execution guarantees
 - `docs/declarative-admin.md`: self-hosted admin API and console for validating, previewing, and publishing descriptors
+- `docs/studio.md`: `chainmcp studio` Web Studio — curation, projection testing, telemetry, diagnostics, proposals, and client snippets
+- `docs/meta-mcp.md`: `chainmcp agent-server` Meta-MCP tools, `chainmcp diagnostics` telemetry hints, and `chainmcp proposals` HITL approval
 - `docs/supported-versions.md`: supported version matrix and lifecycle policy
 - `docs/migration-and-rollback.md`: upgrade and rollback procedures
 - `docs/troubleshooting.md`: error codes, diagnosis, and operational troubleshooting
@@ -179,7 +181,7 @@ The repository contains 16 workspace packages:
 - `@chainmcp/gateway`: multi-tenant dynamic gateway with atomic contract revisions and rollback.
 - `@chainmcp/cli`: developer CLI commands for scaffolding, building, diffing, and serving.
 
-Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. For this branch, `pnpm check` and `pnpm docs:check` both passed before the previous push; exact command output is in the CI logs.
+Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. Code capabilities must cite an executable test (a `tests/` path or `*.test.*`/`*.spec.*` file); only a `docOnly` entry may cite documentation, for negative claims such as an unimplemented store. Drift fails the command with a non-zero exit code. For this branch, `pnpm check` and `pnpm docs:check` both passed before the previous push; exact command output is in the CI logs.
 
 ## CLI commands
 

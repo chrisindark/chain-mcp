@@ -39,8 +39,8 @@
       "claim": "Token accounting:",
       "source": "packages/core/src/index.ts",
       "export": "Tokenizer",
-      "test": "docs/token-accounting.md",
-      "testNeedle": "Tokenizer"
+      "test": "packages/core/tests/token-accounting.test.ts",
+      "testNeedle": "describe(\"token accounting\""
     },
     {
       "id": "smart-caching",
@@ -98,8 +98,8 @@
       "claim": "opt-in CORS with an explicit origin allowlist (disabled by default",
       "source": "packages/server/src/http.ts",
       "export": "serveHttp",
-      "test": "API_REFERENCE.md",
-      "testNeedle": "CORS is disabled by default"
+      "test": "packages/server/tests/http.test.ts",
+      "testNeedle": "defaults to CORS disabled"
     },
     {
       "id": "http-shutdown",
@@ -118,6 +118,51 @@
       "export": "initCommand",
       "test": "packages/cli/tests/quick-start.test.ts",
       "testNeedle": "P1-6: documented local-clone quick start"
+    },
+    {
+      "id": "web-studio",
+      "doc": "docs/studio.md",
+      "claim": "The command serves the bundled console at `/` and its assets under `/ui/`",
+      "source": "packages/cli/src/commands/studio.ts",
+      "export": "studioCommand",
+      "test": "packages/cli/tests/studio.test.ts",
+      "testNeedle": "M13-1: chainmcp studio command"
+    },
+    {
+      "id": "studio-loopback-guard",
+      "doc": "docs/studio.md",
+      "claim": "The default bind is `127.0.0.1:3341`",
+      "source": "packages/admin/src/server.ts",
+      "export": "startDeclarativeAdminServer",
+      "test": "packages/cli/tests/studio.test.ts",
+      "testNeedle": "refuses to bind to non-loopback host without allowRemote: true"
+    },
+    {
+      "id": "meta-mcp-agent-server",
+      "doc": "docs/meta-mcp.md",
+      "claim": "The command starts an MCP server over stdio by default or streamable HTTP with",
+      "source": "packages/cli/src/commands/agent-server.ts",
+      "export": "agentServerCommand",
+      "test": "packages/cli/tests/agent-server.test.ts",
+      "testNeedle": "M14-2"
+    },
+    {
+      "id": "telemetry-diagnostics",
+      "doc": "docs/meta-mcp.md",
+      "claim": "surfaces four hint families: token bloat, cache opportunities,",
+      "source": "packages/cli/src/commands/diagnostics.ts",
+      "export": "diagnosticsCommand",
+      "test": "packages/cli/tests/diagnostics.test.ts",
+      "testNeedle": "M14-3"
+    },
+    {
+      "id": "hitl-proposal-approval",
+      "doc": "docs/meta-mcp.md",
+      "claim": "Approval is atomic: the command publishes the proposed descriptor set as a new",
+      "source": "packages/cli/src/commands/proposals.ts",
+      "export": "proposalsCommand",
+      "test": "packages/cli/tests/proposals.test.ts",
+      "testNeedle": "M14-4"
     },
     {
       "id": "sql-not-implemented",

@@ -321,8 +321,11 @@ no inline script, no remote asset, and every response is `no-store`.
 - Publishing replaces the contract's toolset rather than merging sources.
 - Preview is static; there is no trial invocation, because that would require
   an admin-as-caller identity model.
-- No CLI command or configuration schema yet; the surface is started
-  programmatically.
+- No admin configuration schema: stores and tokens are supplied
+  programmatically. `chainmcp admin` starts the console with a token, host, and
+  port, while `chainmcp studio` reads `storage` and contract bindings from an
+  existing `chainmcp.config.yaml` / `gateway.config.yaml` (see
+  [Web Studio](./studio.md)).
 - Response bodies are not validated against a schema.
 
 See ADR 0029 and ADR 0030 for the decision records and the remaining post-1.0
