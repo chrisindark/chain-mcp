@@ -524,8 +524,10 @@ export async function serveHttp(
     httpOptions.logger.info(postureMessage, postureMeta);
   }
 
+  // The handler factory is invoked once per session; returning one shared
+  // instance makes every concurrent session fail with an internal error.
   const server = createMcpServer(runtime, options);
-  const mcpHandler = createMcpHandler(() => server, {
+  const mcpHandler = createMcpHandler(() => createMcpServer(runtime, options), {
     maxRequestBodySize: maxRequestBytes,
   });
 

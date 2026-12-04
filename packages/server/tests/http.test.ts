@@ -1938,6 +1938,66 @@ describe("serveHttp transport and inbound auth", () => {
       }
     });
 
+    it("drains a burst of in-flight tool calls before closing", async () => {
+      const burstTool: ToolDefinition = {
+        name: "burstEcho",
+        description: "Completes shortly after starting",
+        inputSchema: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+        operation: {},
+        async execute() {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          return { ok: true };
+        },
+      };
+      const runtime = createTestRuntime([burstTool]);
+      const serverHandle = await serveHttp(
+        runtime,
+        {
+          name: "burst-drain-server",
+          version: "1.0.0",
+          createContext: () => context,
+        },
+        { port: 0, shutdownTimeoutMs: 5_000 },
+      );
+
+      const clients = Array.from(
+        { length: 25 },
+        (_, index) =>
+          new Client({ name: `burst-client-${index}`, version: "1.0.0" }),
+      );
+
+      try {
+        await Promise.all(
+          clients.map((client) =>
+            client.connect(new StreamableHTTPClientTransport(serverHandle.url)),
+          ),
+        );
+
+        const pending = clients.map((client) =>
+          client.callTool({ name: "burstEcho", arguments: {} }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 30));
+
+        const closing = serverHandle.close();
+        const results = await Promise.all(pending);
+
+        expect(results).toHaveLength(25);
+        for (const result of results) {
+          expect(result.isError).toBeFalsy();
+        }
+        await closing;
+        expect(serverHandle.httpServer.listening).toBe(false);
+      } finally {
+        await Promise.all(
+          clients.map((client) => client.close().catch(() => {})),
+        );
+      }
+    });
+
     it("answers 503 with Connection: close for a request that arrives after shutdown starts", async () => {
       const slow = controllableTool("slowEcho");
       const runtime = createTestRuntime([slow.tool]);
