@@ -105,7 +105,7 @@ analytics:
       sampleRatio: 0.1
 ```
 
-The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `parseConfig`, `safeParseConfig`, `resolveConfigSecrets`, `redactConfigSecrets`, and wiring helpers. The supported sections are `version`, `name`, `contract`, `server`, `security`, `rateLimit`, `auth`, `logging`, `jsonNavigation`, and `analytics`. Unknown keys are rejected with Zod `.strict()`.
+The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `parseConfig`, `safeParseConfig`, `resolveConfigSecrets`, `redactConfigSecrets`, and wiring helpers. The supported sections are `version`, `name`, `contract`, `server`, `security`, `cache`, `storage`, `rateLimit`, `auth`, `logging`, `jsonNavigation`, `tokenMetrics`, `projection`, and `analytics`. Unknown keys are rejected with Zod `.strict()`.
 
 - **`tenant`:** (Optional `string`, min length 1; default unset) Declares the tenant ID for the server or gateway deployment. For single-tenant servers, pins the runtime to this tenant ID. For dynamic gateways, provides an explicit fallback tenant for unauthenticated development invocations. If unset and no inbound verifier is present, gateway mode refuses to start. When inbound authentication is active, the authenticated principal's tenant claim takes precedence over this value (`authTenant ?? explicitTenant`).
 - **`contract`:** (Optional) Declares the OpenAPI specification file (`contract.source`), compilation mode (`contract.strict`), and target upstream base URL (`contract.baseUrl`). For code-first projects authored with `@chainmcp/authoring`, the `contract` section is omitted.
@@ -124,6 +124,15 @@ The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `pars
   - **`redis.keyPrefix`:** (default `"chainmcp:cache:"`) Key prefix for cache storage.
   - **`redis.commandTimeoutMs`:** (default `1,000` ms) Latency bound for cache operations.
   - **`redis.tls`:** (Optional object) Configures TLS options when connecting over `rediss://` or with custom certificates: `rejectUnauthorized` (boolean, default `true`), `ca` (CA certificate string), `cert` (client certificate string), `key` (client private key string), `servername` (SNI hostname override).
+- **`storage`:** Configures the shared persistence driver (`@chainmcp/storage`) used for result handles, descriptor revisions, and telemetry.
+  - **`enabled`:** (default `false`) Creates the driver at startup. When disabled, callers fall back to in-memory state.
+  - **`driver`:** `"memory"` | `"sqlite"` | `"postgres"` (default `"memory"`).
+  - **`path`:** (SQLite only) Database file; supports `:memory:` and `~/` expansion. Defaults to an in-memory database when omitted.
+  - **`busyTimeoutMs`:** (SQLite only, default `5,000`) Lock wait budget for `node:sqlite`.
+  - **`url`:** (PostgreSQL only, required) Connection string such as `postgres://user:${POSTGRES_PASSWORD}@db:5432/chainmcp`. It is a designated secret field: `${VAR}` references resolve through `resolveConfigSecrets` and `chainmcp config explain` prints it redacted. Schema validation rejects `driver: postgres` without a URL.
+  - **`maxPoolSize`:** (PostgreSQL only, default `10`) Maximum pooled connections per process; total connections are `replicas × maxPoolSize`.
+  - **`ssl`:** (PostgreSQL only, optional boolean) Enables TLS for the connection; certificate verification follows `node-postgres` defaults.
+  - **`pg` requirement:** The PostgreSQL driver imports the optional peer dependency `pg` lazily. An install that never uses it needs nothing extra; a Postgres configuration without `pg` fails at startup with `POSTGRES_DRIVER_MISSING`. Tables are created idempotently on first connect (ADR 0034).
 - **`tokenMetrics`:** Configures token measurement for successful tool results.
   - **`enabled`:** (default `false`) Enables measurement. When disabled, events omit `tokenUsage` and `output.maxTokens` cannot be enforced.
   - **`tokenizer`:** `"approximate"` | `"exact"` | `"none"` (default `"approximate"`). `approximate` divides characters by `charactersPerToken` and always reports `measurement: "estimate"`. `exact` requires `module` or a factory registered with `registerTokenizerFactory(modelId, factory)`; missing configuration fails startup with `TOKENIZER_SOURCE_REQUIRED`.
@@ -187,7 +196,8 @@ cache:
   `auth.inbound.jwt.secret`, static upstream credential values (`value`,
   `token`, `username`, `password`), `auth.upstream.providers[].clientSecret`,
   `auth.upstream.providers[].keys.*`, `cache.redis.url`,
-  `rateLimit.redis.url`, and their `redis.tls.key`.
+  `rateLimit.redis.url`, their `redis.tls.key`, and `storage.url` for the
+  PostgreSQL driver.
 - **Other fields are never interpolated.** A `contract.source` or `name`
   containing `${...}` stays literal.
 - **Missing value:** startup fails with code `SECRET_UNRESOLVED` and names both

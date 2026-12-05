@@ -491,7 +491,7 @@ Introduce a dedicated `@chainmcp/storage` workspace package graduating ChainMcp 
 - [x] Define portable `StorageDriver`, `KeyValueStore`, `BlobPayloadStore`, and `TelemetryRingBuffer` interfaces.
 - [x] Implement `MemoryStorageDriver` for ephemeral testing, CI runs, and stateless CLI validation.
 - [x] Implement `SqliteStorageDriver` using Node 22 built-in `node:sqlite` in WAL (`PRAGMA journal_mode = WAL;`) mode at `~/.chainmcp/studio.db` to allow concurrent readers and single-writer safety across stdio servers and studio UIs.
-- [ ] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments (deferred per limitations.md).
+- [x] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments (ADR 0034, `0.8.0`).
 - [x] Persist versioned control-plane contracts, revisions, and encrypted credentials (`chainmcp_contracts`, `chainmcp_revisions`, `chainmcp_credentials`).
 - [x] Back server-side JSON payload handles (`json_create_handle`) with storage TTL expiration and byte caps (`chainmcp_json_handles`).
 - [x] Implement non-blocking, batched telemetry event persistence with automatic row-cap or TTL pruning (`chainmcp_telemetry_events`).
@@ -570,9 +570,9 @@ writes), evicted or expired handles delete their persisted payload, and handle
 entries warmed from storage count against the same caps as fresh ones. It also
 fixed a concurrency defect: `serveHttp` gave the SDK handler a single shared
 `McpServer` instance, so a second concurrent session failed with HTTP 500; the
-factory now builds one instance per session. PostgreSQL growth remains
-unverified because `PostgresStorageDriver` is not implemented (see
-`docs/limitations.md`).
+factory now builds one instance per session. Retention soak coverage remains
+SQLite- and memory-only; the PostgreSQL driver landed later (ADR 0034) and its
+multi-replica growth is still unverified (see `docs/limitations.md`).
 
 **Status (2026-12-03):** every entry in `docs/capability-evidence.json` now
 cites an executable test. The `token-accounting` entry points at
@@ -606,6 +606,22 @@ limits. Two registry entries (`web-studio`, `studio-loopback-guard`) tie the
 page to `packages/cli/tests/studio.test.ts`, raising `pnpm docs:check` to 15
 capabilities, and the stale "No CLI command or configuration schema yet"
 limitation in `docs/declarative-admin.md` was corrected.
+
+**Status (2026-12-05):** `PostgresStorageDriver` now exists in
+`@chainmcp/storage` per ADR 0034, so the storage half of the HA validation is
+available. It mirrors the SQLite schema (`chainmcp_kv`, `chainmcp_blobs`,
+`chainmcp_telemetry`), stores epoch milliseconds as `bigint` and payloads as
+`text`, enforces tenant predicates in every statement, and imports the optional
+`pg` peer dependency lazily (`POSTGRES_DRIVER_MISSING` when absent).
+`@chainmcp/config` gained `storage.driver: postgres` with `url` as a designated
+secret field, `maxPoolSize`, and `ssl`; `chainmcp serve`, `studio`, and `eject`
+now share the same pooling driver through `createStorageDriverFromConfig`.
+Functional integration tests (`packages/storage/tests/postgres.integration.test.ts`)
+run in CI against a real Postgres service and cover isolation, TTL, retention,
+telemetry pruning, and close/reopen persistence. The HA item stays open: the
+sustained multi-replica gateway load test against Postgres and Redis has not
+been run, and there is no migration runner, pool tuning guidance, or failover
+validation yet.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 

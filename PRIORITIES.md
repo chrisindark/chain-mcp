@@ -895,7 +895,7 @@ Do not start these without a new decision and an ADR.
 
 - **npm publishing, provenance, and registry smoke tests.** Complete (published at 0.3.0 with signed provenance across all 15 packages).
 - **Hosted SaaS control plane, usage metering, audit UI.** Out of scope per `AGENTS.md`.
-- **PostgreSQL metadata store.** No adapter exists and none is required for single-instance use.
+- **PostgreSQL operations beyond the driver.** `PostgresStorageDriver` ships per ADR 0034 for multi-replica storage, but running a highly available Postgres cluster (failover, migrations, pool sizing, throughput validation) remains deferred until the Milestone 15 load test can be run against real infrastructure.
 - **OAuth authorization-code and refresh-token flows, token introspection, OIDC discovery, cross-process revocation.** Client-credentials only.
 - **Approval gates / human-in-the-loop for sensitive tools.**
 - **Binary/media streaming and non-JSON payloads.**

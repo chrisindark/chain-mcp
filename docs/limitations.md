@@ -189,8 +189,9 @@ exact` with a module or registered factory; no model-specific tokenizer is
   has per-tool (not per-document) revisions.
 - **Descriptor revision storage is single-writer.** Defaults are in-memory and
   a single-writer JSON file; `StorageDescriptorRevisionStore` adds a shared
-  key-value adapter (memory or SQLite WAL). There is no cross-process writer
-  lock, no retention pruning, and no PostgreSQL adapter.
+  key-value adapter (memory, SQLite WAL, or PostgreSQL). There is no
+  cross-process writer lock and no retention pruning; concurrent writers are
+  serialized by the backing driver, not by revision-aware locking.
 - **`DeclarativeAdmin.restore()` must run at startup** after the gateway is
   constructed. Deployments that skip it serve only what the current process
   published.
@@ -233,12 +234,16 @@ exact` with a module or registered factory; no model-specific tokenizer is
   `docs/supported-versions.md`.
 - **Linux and macOS are the supported operating systems.** Windows is neither
   tested nor listed as supported.
-- **PostgreSQL is not implemented.** It appears as intended architecture in the
-  product notes, but no metadata-store adapter exists in `packages/`.
-- **Soak validation is SQLite-only.** Bounded result-handle growth, retention,
-  and drain-then-cancel shutdown are soak-tested against the memory and SQLite
-  drivers. Multi-replica PostgreSQL storage growth has no driver to exercise and
-  remains unverified.
+- **PostgreSQL storage is opt-in and unversioned.** `PostgresStorageDriver`
+  shipped in ADR 0034 with the same three tables as SQLite, but it requires the
+  optional `pg` peer dependency, creates its schema with idempotent DDL and no
+  migration runner, and has no connection failover or read/write splitting.
+  Pool size is per process, so `replicas × maxPoolSize` must fit the server's
+  `max_connections`.
+- **Soak validation is SQLite-only for retention.** Bounded result-handle
+  growth, retention, and drain-then-cancel shutdown are soak-tested against the
+  memory and SQLite drivers. PostgreSQL has functional integration tests but
+  the multi-replica high-availability load test (Milestone 15) has not run.
 - **No hosted or container-managed cleanup.** Orphaned process and container
   cleanup, and multi-OS CI matrices, remain release-hardening work.
 

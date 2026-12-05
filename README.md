@@ -132,7 +132,7 @@ the tool inventory. The full literal sequence above is executed end to end by
 - The OpenTelemetry API for metrics and tracing (deployments bring their own
   exporter and SDK; no exporter or Prometheus endpoint is bundled)
 
-These are initial architectural choices and may change through documented architecture decision records. PostgreSQL is not implemented and no database metadata store ships today; see `docs/limitations.md`.
+These are initial architectural choices and may change through documented architecture decision records. A PostgreSQL storage driver ships as an optional peer dependency (`pg`) for multi-replica deployments; there is still no separate database metadata store or migration runner. See `docs/limitations.md`.
 
 ## Repository documentation
 
@@ -166,7 +166,7 @@ ChainMcp is pre-1.0 (currently version `0.8.0`). The release gates recorded in `
 The repository contains 16 workspace packages:
 
 - `@chainmcp/core`: in-memory tool registry, linear-time Re2 regex validation, output projection, token budgets, and cached execution.
-- `@chainmcp/storage`: unified multi-driver persistence, key-value store, blob payload store, and telemetry buffer with zero-native-addon SQLite WAL and memory drivers.
+- `@chainmcp/storage`: unified multi-driver persistence, key-value store, blob payload store, and telemetry buffer with memory, zero-native-addon SQLite WAL, and optional PostgreSQL drivers.
 - `@chainmcp/config`: strict Zod configuration loader for `chainmcp.config.yaml` and `gateway.config.yaml`.
 - `@chainmcp/compiler`: OpenAPI 3.0/3.1 contract parser, deterministic manifests, and tool lowering.
 - `@chainmcp/authoring`: code-first tool authoring facade (`defineTool`) with Zod lowering.

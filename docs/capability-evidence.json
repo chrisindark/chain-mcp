@@ -183,11 +183,20 @@
       "testNeedle": "reports success with auth details when valid configuration is loaded"
     },
     {
-      "id": "sql-not-implemented",
+      "id": "postgres-storage-driver",
+      "doc": "CONFIGURATION.md",
+      "claim": "The PostgreSQL driver imports the optional peer dependency `pg` lazily",
+      "source": "packages/storage/src/postgres.ts",
+      "export": "PostgresStorageDriver",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgresStorageDriver (integration)"
+    },
+    {
+      "id": "no-metadata-store",
       "doc": "README.md",
-      "claim": "PostgreSQL is not implemented and no database metadata store ships today",
+      "claim": "there is still no separate database metadata store or migration runner",
       "test": "docs/limitations.md",
-      "testNeedle": "PostgreSQL is not implemented",
+      "testNeedle": "migration runner, and has no connection failover",
       "docOnly": true
     }
   ]

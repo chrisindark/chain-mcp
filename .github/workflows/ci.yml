@@ -44,6 +44,22 @@ jobs:
     strategy:
       matrix:
         node-version: ["22.x"]
+    services:
+      # The PostgreSQL driver's integration tests contribute most of its line
+      # coverage; without a database the package falls below its floor.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: chainmcp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -58,6 +74,8 @@ jobs:
       - run: pnpm build
       - name: Run tests with coverage
         run: pnpm test:coverage
+        env:
+          CHAINMCP_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/chainmcp
       - name: Gate coverage against thresholds
         id: coverage-gate
         run: node scripts/check-coverage.mjs --summary
@@ -151,6 +169,39 @@ jobs:
       - run: pnpm --filter @chainmcp/rate-limit test
         env:
           CHAINMCP_TEST_REDIS_URL: redis://127.0.0.1:6379
+
+  postgres-integration:
+    name: PostgreSQL integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: chainmcp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @chainmcp/storage test
+        env:
+          CHAINMCP_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/chainmcp
 
   secret-scan:
     name: Secret scanning
