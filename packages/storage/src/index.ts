@@ -29,3 +29,12 @@ export {
   createSqliteStorageDriver,
   type SqliteStorageDriverOptions,
 } from "./sqlite.js";
+
+export {
+  PostgresStorageDriver,
+  PostgresKeyValueStore,
+  PostgresBlobPayloadStore,
+  PostgresTelemetryRingBuffer,
+  createPostgresStorageDriver,
+  type PostgresStorageDriverOptions,
+} from "./postgres.js";

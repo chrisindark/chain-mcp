@@ -1,0 +1,276 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  createPostgresStorageDriver,
+  StorageError,
+  StoragePayloadTooLargeError,
+} from "../src/index.js";
+
+/**
+ * These run only when `CHAINMCP_TEST_POSTGRES_URL` is set, for example:
+ *
+ *   CHAINMCP_TEST_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
+ *     pnpm --filter @chainmcp/storage test
+ *
+ * The CI `postgres-integration` job provides the service database.
+ */
+const postgresUrl = process.env.CHAINMCP_TEST_POSTGRES_URL;
+const describePostgres = postgresUrl ? describe : describe.skip;
+
+describePostgres("PostgresStorageDriver (integration)", () => {
+  const url = postgresUrl as string;
+  const runId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const namespace = (name: string) => `${name}_${runId}`;
+
+  let storage: ReturnType<typeof createPostgresStorageDriver>;
+
+  beforeAll(async () => {
+    storage = createPostgresStorageDriver({ url, maxPoolSize: 4 });
+    await storage.init();
+  });
+
+  afterAll(async () => {
+    if (!storage) return;
+    await storage.getTelemetryRingBuffer().clear();
+    await storage.close();
+  });
+
+  beforeEach(async () => {
+    // The driver caches the first ring buffer it builds, so fix the capacity
+    // here rather than relying on the per-test options.
+    await storage.getTelemetryRingBuffer({ maxEntries: 4 }).clear();
+  });
+
+  it("verifies lifecycle, ping, and the uninitialized guard", async () => {
+    expect(storage.id).toBe("postgres");
+    expect(storage.isConnected).toBe(true);
+    expect(await storage.ping()).toBe(true);
+
+    const uninit = createPostgresStorageDriver({ url });
+    expect(() => uninit.getKeyValueStore("x")).toThrow(
+      "Storage driver is not initialized",
+    );
+    expect(await uninit.ping()).toBe(false);
+  });
+
+  it("rejects invalid connection URLs without echoing them", () => {
+    expect(() => createPostgresStorageDriver({ url: "" })).toThrow(
+      StorageError,
+    );
+    expect(() =>
+      createPostgresStorageDriver({ url: "mysql://user:secret@db/x" }),
+    ).toThrow(/postgres:/);
+    expect(() => createPostgresStorageDriver({ url: "not a url" })).toThrow(
+      /not a valid URL/,
+    );
+  });
+
+  it("fails init with a stable code and no password in the message", async () => {
+    const failing = createPostgresStorageDriver({
+      // Port 1 is closed; the password must never appear in diagnostics.
+      url: "postgres://chainmcp:sup3r-s3cret@127.0.0.1:1/chainmcp",
+      connectionTimeoutMs: 2_000,
+    });
+    await expect(failing.init()).rejects.toMatchObject({
+      code: "POSTGRES_INIT_FAILED",
+    });
+    await failing.init().catch((error: Error) => {
+      expect(error.message).not.toContain("sup3r-s3cret");
+    });
+  });
+
+  it("handles key-value CRUD, tenant isolation, prefix listing, and TTL", async () => {
+    const kv = storage.getKeyValueStore<{ name: string }>(namespace("kv"));
+
+    await kv.set("item-1", { name: "Alice" }, { tenantId: "tenant-a" });
+    await kv.set("item-1", { name: "Bob" }, { tenantId: "tenant-b" });
+    await kv.set("global-1", { name: "Global" });
+
+    expect(await kv.get("item-1", "tenant-a")).toEqual({ name: "Alice" });
+    expect(await kv.get("item-1", "tenant-b")).toEqual({ name: "Bob" });
+    expect(await kv.get("item-1")).toBeNull();
+    expect(await kv.get("global-1")).toEqual({ name: "Global" });
+
+    await kv.set("item-1", { name: "Alice2" }, { tenantId: "tenant-a" });
+    expect(await kv.get("item-1", "tenant-a")).toEqual({ name: "Alice2" });
+
+    await kv.set("pref_a", { name: "A" }, { tenantId: "tenant-a" });
+    await kv.set("pref_b", { name: "B" }, { tenantId: "tenant-a" });
+    await kv.set("other", { name: "C" }, { tenantId: "tenant-a" });
+    const listed = await kv.list({ tenantId: "tenant-a", prefix: "pref_" });
+    expect(listed.map((entry) => entry.key)).toEqual(["pref_a", "pref_b"]);
+
+    // LIKE metacharacters in a prefix are treated literally.
+    await kv.set("100%_done", { name: "literal" }, { tenantId: "tenant-a" });
+    await kv.set("100xdone", { name: "wildcard" }, { tenantId: "tenant-a" });
+    const literal = await kv.list({ tenantId: "tenant-a", prefix: "100%_" });
+    expect(literal.map((entry) => entry.key)).toEqual(["100%_done"]);
+
+    expect(await kv.delete("item-1", "tenant-a")).toBe(true);
+    expect(await kv.delete("item-1", "tenant-a")).toBe(false);
+    expect(await kv.get("item-1", "tenant-b")).toEqual({ name: "Bob" });
+
+    await kv.set("short-lived", { name: "Fast" }, { ttlMs: 25 });
+    expect(await kv.get("short-lived")).toEqual({ name: "Fast" });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(await kv.get("short-lived")).toBeNull();
+
+    await kv.clear("tenant-b");
+    expect(await kv.get("item-1", "tenant-b")).toBeNull();
+    await kv.clear();
+    expect(await kv.list({ tenantId: "tenant-a" })).toEqual([]);
+  });
+
+  it("handles blobs with caps, principal scoping, TTL, and amortized pruning", async () => {
+    const blobs = storage.getBlobPayloadStore(namespace("blobs"));
+
+    await expect(
+      blobs.put("too-large", "xyz", { maxByteSize: 2 }),
+    ).rejects.toThrow(StoragePayloadTooLargeError);
+
+    await blobs.put("rhv1.abc", '{"status":"ok"}', {
+      tenantId: "t1",
+      principalId: "user-1",
+    });
+    const entry = await blobs.get("rhv1.abc", {
+      tenantId: "t1",
+      principalId: "user-1",
+    });
+    expect(entry?.data).toBe('{"status":"ok"}');
+    expect(entry?.byteSize).toBe(15);
+    expect(entry?.createdAt).toBeGreaterThan(0);
+
+    expect(
+      await blobs.get("rhv1.abc", { tenantId: "t1", principalId: "user-2" }),
+    ).toBeNull();
+    expect(await blobs.get("rhv1.abc", { tenantId: "t2" })).toBeNull();
+
+    expect(
+      await blobs.delete("rhv1.abc", { tenantId: "t1", principalId: "wrong" }),
+    ).toBe(false);
+    expect(
+      await blobs.delete("rhv1.abc", { tenantId: "t1", principalId: "user-1" }),
+    ).toBe(true);
+    expect(await blobs.get("rhv1.abc", { tenantId: "t1" })).toBeNull();
+
+    await blobs.put("rhv1.expired", "temp", { ttlMs: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await blobs.get("rhv1.expired")).toBeNull();
+    expect(await blobs.pruneExpired()).toBe(0);
+
+    // Writes trigger the amortized sweep every 64 operations, so expired rows
+    // stay bounded below one interval rather than accumulating forever.
+    for (let index = 0; index < 64; index += 1) {
+      await blobs.put(`rhv1.sweep.${index}`, "expired", { ttlMs: -1 });
+    }
+    expect(await blobs.pruneExpired()).toBeLessThan(64);
+    expect(await blobs.pruneExpired()).toBe(0);
+  });
+
+  it("handles telemetry batching, ring capacity, filters, and pagination", async () => {
+    const ring = storage.getTelemetryRingBuffer();
+
+    await ring.push({
+      id: "ev-1",
+      timestamp: 100,
+      tenantId: "t1",
+      toolName: "fetch_data",
+      durationMs: 12.5,
+      cached: false,
+      metadata: { region: "eu" },
+    });
+
+    await ring.pushBatch([
+      { id: "ev-2", timestamp: 200, tenantId: "t1", toolName: "post_data" },
+      { id: "ev-3", timestamp: 300, tenantId: "t2", toolName: "fetch_data" },
+      { id: "ev-4", timestamp: 400, tenantId: "t1", toolName: "fetch_data" },
+      {
+        id: "ev-5",
+        timestamp: 500,
+        tenantId: "t1",
+        toolName: "fetch_data",
+        isError: true,
+        errorCode: "UPSTREAM_FAILURE",
+        tokenCount: 42,
+        cached: true,
+      },
+    ]);
+
+    const all = await ring.query();
+    expect(all.map((event) => event.id)).toEqual([
+      "ev-2",
+      "ev-3",
+      "ev-4",
+      "ev-5",
+    ]);
+
+    const first = all[0]!;
+    expect(first.tenantId).toBe("t1");
+    expect(first.toolName).toBe("post_data");
+
+    const t1 = await ring.query({ tenantId: "t1" });
+    expect(t1.map((event) => event.id)).toEqual(["ev-2", "ev-4", "ev-5"]);
+
+    const tools = await ring.query({ toolName: "fetch_data" });
+    expect(tools.map((event) => event.id)).toEqual(["ev-3", "ev-4", "ev-5"]);
+
+    const errors = await ring.query({ isError: true });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      id: "ev-5",
+      isError: true,
+      cached: true,
+      errorCode: "UPSTREAM_FAILURE",
+      tokenCount: 42,
+    });
+
+    const bounded = await ring.query({ since: 250, until: 450 });
+    expect(bounded.map((event) => event.id)).toEqual(["ev-3", "ev-4"]);
+
+    const desc = await ring.query({ order: "desc", limit: 2 });
+    expect(desc.map((event) => event.id)).toEqual(["ev-5", "ev-4"]);
+
+    const offset = await ring.query({ order: "desc", offset: 1, limit: 2 });
+    expect(offset.map((event) => event.id)).toEqual(["ev-4", "ev-3"]);
+
+    // Capacity 4 keeps the newest four rows; ev-1 was already pushed out.
+    await ring.push({ id: "ev-6", timestamp: 600, tenantId: "t2" });
+    const afterPrune = await ring.query();
+    expect(afterPrune.map((event) => event.id)).toEqual([
+      "ev-3",
+      "ev-4",
+      "ev-5",
+      "ev-6",
+    ]);
+
+    await ring.clear("t2");
+    expect((await ring.query()).map((event) => event.id)).toEqual([
+      "ev-4",
+      "ev-5",
+    ]);
+  });
+
+  it("survives a close and reopen against the same database", async () => {
+    const kvNamespace = namespace("persist");
+    const kv = storage.getKeyValueStore(kvNamespace);
+    await kv.set("order_api", { version: "1.0.0" }, { tenantId: "tenant-x" });
+    await storage
+      .getBlobPayloadStore(kvNamespace)
+      .put("rhv1.persistent", "payload-data", { tenantId: "tenant-x" });
+
+    await storage.close();
+    expect(storage.isConnected).toBe(false);
+    expect(await storage.ping()).toBe(false);
+
+    storage = createPostgresStorageDriver({ url, maxPoolSize: 4 });
+    await storage.init();
+
+    expect(
+      await storage.getKeyValueStore(kvNamespace).get("order_api", "tenant-x"),
+    ).toEqual({ version: "1.0.0" });
+    const blob = await storage
+      .getBlobPayloadStore(kvNamespace)
+      .get("rhv1.persistent", { tenantId: "tenant-x" });
+    expect(blob?.data).toBe("payload-data");
+  });
+});

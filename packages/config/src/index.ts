@@ -75,6 +75,7 @@ import type {
 } from "@chainmcp/json-navigation";
 import {
   MemoryStorageDriver,
+  PostgresStorageDriver,
   SqliteStorageDriver,
   type StorageDriver,
 } from "@chainmcp/storage";
@@ -550,11 +551,25 @@ export type CacheConfig = z.infer<typeof CacheConfigSchema>;
 export const StorageConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
-    driver: z.enum(["memory", "sqlite"]).default("memory"),
+    driver: z.enum(["memory", "sqlite", "postgres"]).default("memory"),
     path: z.string().optional(),
     busyTimeoutMs: z.number().int().positive().default(5_000),
+    /** PostgreSQL connection string; a designated secret field. */
+    url: z.string().optional(),
+    maxPoolSize: z.number().int().positive().default(10),
+    ssl: z.boolean().optional(),
   })
   .strict()
+  .refine(
+    (config) =>
+      config.driver !== "postgres" ||
+      (config.url !== undefined && config.url.trim().length > 0),
+    {
+      message:
+        'storage.url is required when storage.driver is "postgres" (use ${VAR} to read it from the environment)',
+      path: ["url"],
+    },
+  )
   .prefault({});
 
 export type StorageConfig = z.infer<typeof StorageConfigSchema>;
@@ -567,6 +582,18 @@ export function createStorageDriverFromConfig(
     return new SqliteStorageDriver({
       ...(config.path ? { path: config.path } : {}),
       busyTimeoutMs: config.busyTimeoutMs,
+    });
+  }
+  if (config.driver === "postgres") {
+    if (!config.url) {
+      throw new Error(
+        'storage.url is required when storage.driver is "postgres".',
+      );
+    }
+    return new PostgresStorageDriver({
+      url: config.url,
+      maxPoolSize: config.maxPoolSize,
+      ...(config.ssl !== undefined ? { ssl: config.ssl } : {}),
     });
   }
   return new MemoryStorageDriver();
