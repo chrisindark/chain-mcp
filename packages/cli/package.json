@@ -1,6 +1,6 @@
 {
   "name": "@chainmcp/cli",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -40,11 +40,13 @@
     "@chainmcp/compiler": "workspace:*",
     "@chainmcp/config": "workspace:*",
     "@chainmcp/core": "workspace:*",
+    "@chainmcp/declarative": "workspace:*",
     "@chainmcp/executor": "workspace:*",
     "@chainmcp/gateway": "workspace:*",
     "@chainmcp/json-navigation": "workspace:*",
     "@chainmcp/rate-limit": "workspace:*",
     "@chainmcp/server": "workspace:*",
+    "@chainmcp/storage": "workspace:*",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

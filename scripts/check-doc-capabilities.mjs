@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const REGISTRY_PATH = resolve(ROOT, "docs/capability-evidence.json");
+const REGISTRY_PATH = process.env.DOC_CAP_REGISTRY
+  ? resolve(process.env.DOC_CAP_REGISTRY)
+  : resolve(ROOT, "docs/capability-evidence.json");
 const README_PATH = resolve(ROOT, "README.md");
 
 const machine = process.argv.includes("--json");
@@ -112,6 +114,34 @@ function sourceExportsSymbol(sourcePath, symbol) {
   };
 }
 
+/**
+ * Path-shape rule for evidence: a code capability must cite an executable
+ * test, not documentation. Only `docOnly` entries (negative claims such as
+ * "X is not implemented") may cite markdown, because no test can exercise
+ * missing code.
+ */
+export function testEvidenceProblem(entry) {
+  const test = entry.test;
+  if (typeof test !== "string" || test.length === 0) return null;
+
+  const isMarkdown = /\.mdx?$/i.test(test);
+  if (entry.docOnly) {
+    return isMarkdown
+      ? null
+      : `docOnly capability "${entry.id}": test evidence must be a markdown doc, got "${test}"`;
+  }
+  if (isMarkdown) {
+    return `capability "${entry.id}": test evidence must be an executable test file, not documentation (${test}); only a docOnly entry may cite markdown`;
+  }
+  if (
+    !/(^|\/)tests?\//.test(test) &&
+    !/\.(test|spec)\.[cm]?[jt]sx?$/.test(test)
+  ) {
+    return `capability "${entry.id}": test evidence "${test}" does not look like a test file (expected a tests/ path or *.test.* / *.spec.* file)`;
+  }
+  return null;
+}
+
 function evidenceExists(entry) {
   const testPath = repoPath(entry.test);
   if (!existsSync(testPath)) {
@@ -184,6 +214,9 @@ function validateEntry(entry, readmeBullets) {
     const result = sourceExportsSymbol(srcPath, entry.export);
     if (!result.ok) local.push(`capability "${entry.id}": ${result.reason}`);
   }
+
+  const evidenceProblem = testEvidenceProblem(entry);
+  if (evidenceProblem) local.push(evidenceProblem);
 
   {
     const result = evidenceExists(entry);
@@ -275,7 +308,14 @@ const monitor = () => {
     for (const err of errors) {
       console.error(`  - ${err}`);
     }
+    process.exitCode = 1;
   }
 };
 
-monitor();
+const invokedDirectly =
+  typeof process.argv[1] === "string" &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (invokedDirectly) {
+  monitor();
+}

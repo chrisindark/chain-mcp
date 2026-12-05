@@ -5,9 +5,14 @@ import { buildCommand } from "./commands/build.js";
 import { configExplainCommand } from "./commands/config.js";
 import { devCommand } from "./commands/dev.js";
 import { diffCommand } from "./commands/diff.js";
+import { ejectCommand } from "./commands/eject.js";
 import { exportCommand } from "./commands/export.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { adminCommand } from "./commands/admin.js";
+import { studioCommand } from "./commands/studio.js";
+import { agentServerCommand } from "./commands/agent-server.js";
+import { diagnosticsCommand } from "./commands/diagnostics.js";
+import { proposalsCommand } from "./commands/proposals.js";
 import { gatewayServeCommand } from "./commands/gateway-serve.js";
 import { initCommand } from "./commands/init.js";
 import { serveCommand } from "./commands/serve.js";
@@ -30,7 +35,13 @@ Commands:
   gateway   Manage dynamic multi-contract MCP gateway (gateway serve)
   dev       Run local developer authoring loop (stdio)
   export    Export a self-contained, portable generated server project
+  eject     Eject a staged gateway contract to a standalone, runnable MCP server package
   config    Inspect resolved configuration (config explain)
+  studio    Launch local-first visual Web Studio and admin app
+  agent-server Run agent-callable Meta-MCP server (stdio or http) for coding agents
+  diagnostics  Analyze telemetry events and surface actionable optimization hints
+  proposals Manage Human-in-the-Loop (HITL) agent proposals (list, diff, approve, reject)
+  doctor    Validate configuration and report the inbound authentication posture
 
 Options:
   --version, -v   Show CLI version
@@ -100,6 +111,10 @@ Command options:
   export:
     --config <path>      Path to chainmcp.config.yaml
     --spec <path>        Path to OpenAPI contract
+    --from-gateway       Eject contract from dynamic gateway / SQLite storage
+    --contract <name>    Contract name to export/eject
+    --tenant <id>        Tenant identifier for contract
+    --storage-path <dir> Path to storage database file
     --output <dir>       Output directory for generated server (default: ./generated-server)
     --local-deps <path>  Link @chainmcp/* from a cloned repository (file: deps)
     --workspace-deps     Use workspace:* dependencies (project inside the monorepo)
@@ -107,9 +122,65 @@ Command options:
     --check              Verify deterministic reproducibility
     --require-contract   Require an OpenAPI contract specification
 
+  eject:
+    --config <path>      Path to gateway.config.yaml or chainmcp.config.yaml
+    --contract <name>    Contract name to eject (required if multiple contracts exist)
+    --tenant <id>        Tenant identifier for contract (default: default)
+    --storage-path <dir> Path to storage database file
+    --output <dir>       Target project directory (default: ./<contract>-server)
+    --local-deps <path>  Link @chainmcp/* from a cloned repository (file: deps)
+    --workspace-deps     Use workspace:* dependencies (project inside the monorepo)
+    --force              Overwrite non-empty target directory
+    --check              Verify deterministic reproducibility
+    --transport <type>   stdio | http (default: stdio)
+
   config explain:
     --config <path>      Path to chainmcp.config.yaml
     --json               Emit redacted configuration as JSON
+
+  studio:
+    --config <path>      Path to chainmcp.config.yaml or gateway.config.yaml
+    --port <number>      HTTP port for Web Studio (default: 3341)
+    --host <string>      HTTP host for Web Studio (default: 127.0.0.1)
+    --tenant <id>        Tenant identifier for context
+    --token <token>      Admin bearer token (or CHAINMCP_ADMIN_TOKEN)
+    --allow-remote       Permit non-loopback HTTP bind
+    --json               Emit startup information as JSON
+
+  agent-server:
+    --config <path>      Path to gateway.config.yaml or server config
+    --transport <type>   stdio | http (default: stdio)
+    --port <number>      HTTP port for agent server (default: 3333)
+    --host <string>      HTTP host for agent server (default: 127.0.0.1)
+    --tenant <id>        Tenant identifier filter
+    --token <token>      Admin bearer token
+    --require-approval   Require human approval for all agent proposals (default: true)
+    --no-require-approval Direct publication mode (bypass approval gate)
+
+  diagnostics:
+    --config <path>      Path to configuration file
+    --tenant <id>        Tenant identifier filter
+    --contract <name>    Contract name filter
+    --tool <name>        Tool name filter
+    --window <duration>  Time window (e.g. 1h, 24h, 30m, default: 1h)
+    --json               Emit diagnostic report as JSON
+    --token-bloat-threshold <n>  Minimum tokens/call to flag token bloat
+
+  proposals:
+    list                 List pending agent proposals awaiting review
+    diff <revisionId>    Inspect diff and estimated token savings for a proposal
+    approve <revisionId> Approve and activate a proposal atomically
+    reject <revisionId>  Reject a proposal
+    --config <path>      Path to configuration file
+    --tenant <id>        Tenant identifier filter
+    --contract <name>    Contract name filter
+    --comment <text>     Operator approval comment
+    --reason <text>      Operator rejection reason
+    --json               Emit output as JSON
+
+  doctor:
+    --config <path>      Path to chainmcp.config.yaml
+    --json               Emit check results as JSON
 `;
 
 function asString(val: unknown): string | undefined {
@@ -149,10 +220,22 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
       json: { type: "boolean", default: false },
       "allow-http": { type: "boolean", default: false },
       transport: { type: "string" },
+      token: { type: "string" },
+      "allow-remote": { type: "boolean", default: false },
       "allow-unauthenticated-http": { type: "boolean", default: false },
       "require-contract": { type: "boolean", default: false },
       "local-deps": { type: "string" },
       "workspace-deps": { type: "boolean", default: false },
+      "from-gateway": { type: "boolean", default: false },
+      contract: { type: "string" },
+      "storage-path": { type: "string" },
+      window: { type: "string" },
+      tool: { type: "string" },
+      "token-bloat-threshold": { type: "string" },
+      "require-approval": { type: "boolean" },
+      "no-require-approval": { type: "boolean" },
+      comment: { type: "string" },
+      reason: { type: "string" },
     },
     allowPositionals: true,
     strict: false,
@@ -655,6 +738,23 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
         ...(values["workspace-deps"] === true
           ? { workspaceDependencies: true }
           : {}),
+        ...(asBoolean(values["from-gateway"]) !== undefined
+          ? { fromGateway: asBoolean(values["from-gateway"]) }
+          : {}),
+        ...(asString(values.contract) !== undefined
+          ? { contract: asString(values.contract) }
+          : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values["storage-path"]) !== undefined
+          ? { storagePath: asString(values["storage-path"]) }
+          : {}),
+        ...(asString(values.transport) !== undefined
+          ? {
+              transport: asString(values.transport) as "stdio" | "http",
+            }
+          : {}),
       });
 
       if (!result.ok) {
@@ -677,6 +777,60 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
       return 0;
     }
 
+    case "eject": {
+      const result = await ejectCommand({
+        ...(asString(values.config) !== undefined
+          ? { config: asString(values.config) }
+          : {}),
+        ...(asString(values.contract) !== undefined
+          ? { contract: asString(values.contract) }
+          : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values["storage-path"]) !== undefined
+          ? { storagePath: asString(values["storage-path"]) }
+          : {}),
+        ...(asString(values.output) !== undefined
+          ? { output: asString(values.output) }
+          : {}),
+        ...(asBoolean(values.force) !== undefined
+          ? { force: asBoolean(values.force) }
+          : {}),
+        ...(asBoolean(values.check) !== undefined
+          ? { check: asBoolean(values.check) }
+          : {}),
+        ...(asString(values["local-deps"]) !== undefined
+          ? { localDeps: asString(values["local-deps"]) }
+          : {}),
+        ...(values["workspace-deps"] === true
+          ? { workspaceDependencies: true }
+          : {}),
+        ...(asString(values.transport) !== undefined
+          ? {
+              transport: asString(values.transport) as "stdio" | "http",
+            }
+          : {}),
+      });
+
+      if (!result.ok) {
+        errLog(`Eject failed: ${result.error ?? "Unknown error"}`);
+        return 1;
+      }
+
+      log(`Eject succeeded:`);
+      log(`Ejected contract '${result.contractName}' to: ${result.outputDir}`);
+      log(`Files written: ${result.filesWritten.length}`);
+      if (result.manifest.contractRevision) {
+        log(`Contract revision: ${result.manifest.contractRevision}`);
+      }
+      log(`Tools compiled: ${result.manifest.toolCount}`);
+      if (result.verifiedReproducible) {
+        log(`Reproducibility: verified`);
+      }
+      return 0;
+    }
+
     case "admin": {
       const result = await adminCommand({
         ...(asString(values.host) !== undefined
@@ -691,6 +845,205 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
             ? `Admin console: ${result.url}`
             : `Admin error: ${result.error}`,
         );
+      return result.ok ? 0 : 1;
+    }
+
+    case "studio": {
+      const result = await studioCommand({
+        ...(asString(values.config) !== undefined
+          ? { config: asString(values.config) }
+          : {}),
+        ...(asString(values.host) !== undefined
+          ? { host: asString(values.host) }
+          : {}),
+        ...(values.port !== undefined ? { port: Number(values.port) } : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values.token) !== undefined
+          ? { token: asString(values.token) }
+          : {}),
+        ...(asBoolean(values["allow-remote"]) !== undefined
+          ? { allowRemote: asBoolean(values["allow-remote"]) }
+          : {}),
+        ...(asBoolean(values.json) !== undefined
+          ? { json: asBoolean(values.json) }
+          : {}),
+      });
+
+      if (!result.ok) {
+        errLog(
+          `Studio error: ${result.error ?? "Failed to start ChainMcp Studio."}`,
+        );
+        return 1;
+      }
+
+      if (values.json) {
+        log(
+          JSON.stringify(
+            {
+              ok: true,
+              url: result.url,
+              host: result.host,
+              port: result.port,
+              storeKind: result.storeKind,
+              storageDriver: result.storageDriver,
+              storagePath: result.storagePath,
+              contractCount: result.contractCount,
+              token: result.token ? "[REDACTED]" : undefined,
+            },
+            null,
+            2,
+          ),
+        );
+        return 0;
+      }
+
+      log(
+        `
+┌─────────────────────────────────────────────────────────────┐
+│  ChainMcp Web Studio                                        │
+│                                                             │
+│  Console:   ${(result.url ?? "").padEnd(46)} │
+│  Host:      ${((result.host ?? "") + " (loopback-only)").padEnd(46)} │
+│  Storage:   ${((result.storageDriver ?? "memory") + (result.storagePath ? " (" + result.storagePath + ")" : "")).padEnd(46)} │
+│  Security:  Host / Origin protected, strict CSP             │
+│  Auth:      Bearer token required                           │
+│  Token:     ${(result.token ?? "").padEnd(46)} │
+└─────────────────────────────────────────────────────────────┘
+      `.trim(),
+      );
+
+      if (result.closed) {
+        await result.closed;
+      }
+      return 0;
+    }
+
+    case "agent-server": {
+      const transport =
+        asString(values.transport) === "http" ||
+        asString(values.transport) === "stdio"
+          ? (asString(values.transport) as "stdio" | "http")
+          : undefined;
+
+      const requireApproval =
+        values["no-require-approval"] === true
+          ? false
+          : values["require-approval"] !== undefined
+            ? asBoolean(values["require-approval"])
+            : true;
+
+      const result = await agentServerCommand({
+        ...(asString(values.config) !== undefined
+          ? { config: asString(values.config) }
+          : {}),
+        ...(transport !== undefined ? { transport } : {}),
+        ...(asString(values.host) !== undefined
+          ? { host: asString(values.host) }
+          : {}),
+        ...(values.port !== undefined ? { port: Number(values.port) } : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values.token) !== undefined
+          ? { token: asString(values.token) }
+          : {}),
+        requireApproval,
+      });
+
+      if (!result.ok) {
+        errLog(
+          `Agent server error: ${result.error ?? "Failed to start agent server"}`,
+        );
+        return 1;
+      }
+
+      if (result.url) {
+        log(`Agent server listening at: ${result.url}`);
+      } else {
+        log(
+          `Agent server running on stdio (${result.toolCount} meta tools registered, requireApproval=${requireApproval})`,
+        );
+      }
+
+      await result.closed;
+      return 0;
+    }
+
+    case "proposals": {
+      const subAction = positionals[1];
+      let action: "list" | "diff" | "approve" | "reject" = "list";
+      let revisionId: string | undefined;
+
+      if (
+        subAction === "diff" ||
+        subAction === "approve" ||
+        subAction === "reject" ||
+        subAction === "list"
+      ) {
+        action = subAction;
+        revisionId = positionals[2];
+      } else if (subAction) {
+        if (subAction.startsWith("dset_")) {
+          action = "diff";
+          revisionId = subAction;
+        }
+      }
+
+      const result = await proposalsCommand({
+        action,
+        revisionId,
+        ...(asString(values.config) !== undefined
+          ? { config: asString(values.config) }
+          : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values.contract) !== undefined
+          ? { contract: asString(values.contract) }
+          : {}),
+        ...(asString(values.comment) !== undefined
+          ? { comment: asString(values.comment) }
+          : {}),
+        ...(asString(values.reason) !== undefined
+          ? { reason: asString(values.reason) }
+          : {}),
+        ...(asBoolean(values.json) !== undefined
+          ? { json: asBoolean(values.json) }
+          : {}),
+        io,
+      });
+      return result.ok ? 0 : 1;
+    }
+
+    case "diagnostics": {
+      const result = await diagnosticsCommand({
+        ...(asString(values.config) !== undefined
+          ? { config: asString(values.config) }
+          : {}),
+        ...(asString(values.tenant) !== undefined
+          ? { tenant: asString(values.tenant) }
+          : {}),
+        ...(asString(values.contract) !== undefined
+          ? { contract: asString(values.contract) }
+          : {}),
+        ...(asString(values.tool) !== undefined
+          ? { tool: asString(values.tool) }
+          : {}),
+        ...(asString(values.window) !== undefined
+          ? { window: asString(values.window) }
+          : {}),
+        ...(asBoolean(values.json) !== undefined
+          ? { json: asBoolean(values.json) }
+          : {}),
+        ...(values["token-bloat-threshold"] !== undefined
+          ? {
+              tokenBloatThreshold: Number(values["token-bloat-threshold"]),
+            }
+          : {}),
+        io,
+      });
       return result.ok ? 0 : 1;
     }
 

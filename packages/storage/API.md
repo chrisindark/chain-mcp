@@ -35,6 +35,8 @@
 - `delete(handle: string, options?: { tenantId?: string; principalId?: string }): Promise<boolean>`
 - `pruneExpired(): Promise<number>`
 
+Expired payloads are also deleted automatically during `put` (amortized, once every 64 writes per namespace), so the live set stays TTL-bounded without a background job. `pruneExpired()` force-runs the same cleanup and returns the number of rows or entries removed.
+
 ### `TelemetryRingBuffer`
 
 - `push(event: TelemetryEvent): Promise<void>`

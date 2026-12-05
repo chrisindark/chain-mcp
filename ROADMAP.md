@@ -488,15 +488,15 @@ Following the stabilization of the core compiler, policy shield, and dynamic gat
 
 Introduce a dedicated `@chainmcp/storage` workspace package graduating ChainMcp from ephemeral in-memory state and single-writer flat JSON snapshots to durable local and cloud persistence without compromising the zero-dependency developer experience.
 
-- [ ] Define portable `StorageDriver`, `KeyValueStore`, `BlobPayloadStore`, and `TelemetryRingBuffer` interfaces.
-- [ ] Implement `MemoryStorageDriver` for ephemeral testing, CI runs, and stateless CLI validation.
-- [ ] Implement `SqliteStorageDriver` using Node 22 built-in `node:sqlite` in WAL (`PRAGMA journal_mode = WAL;`) mode at `~/.chainmcp/studio.db` to allow concurrent readers and single-writer safety across stdio servers and studio UIs.
-- [ ] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments.
-- [ ] Persist versioned control-plane contracts, revisions, and encrypted credentials (`chainmcp_contracts`, `chainmcp_revisions`, `chainmcp_credentials`).
-- [ ] Back server-side JSON payload handles (`json_create_handle`) with storage TTL expiration and byte caps (`chainmcp_json_handles`).
-- [ ] Implement non-blocking, batched telemetry event persistence with automatic row-cap or TTL pruning (`chainmcp_telemetry_events`).
+- [x] Define portable `StorageDriver`, `KeyValueStore`, `BlobPayloadStore`, and `TelemetryRingBuffer` interfaces.
+- [x] Implement `MemoryStorageDriver` for ephemeral testing, CI runs, and stateless CLI validation.
+- [x] Implement `SqliteStorageDriver` using Node 22 built-in `node:sqlite` in WAL (`PRAGMA journal_mode = WAL;`) mode at `~/.chainmcp/studio.db` to allow concurrent readers and single-writer safety across stdio servers and studio UIs.
+- [ ] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments (deferred per limitations.md).
+- [x] Persist versioned control-plane contracts, revisions, and encrypted credentials (`chainmcp_contracts`, `chainmcp_revisions`, `chainmcp_credentials`).
+- [x] Back server-side JSON payload handles (`json_create_handle`) with storage TTL expiration and byte caps (`chainmcp_json_handles`).
+- [x] Implement non-blocking, batched telemetry event persistence with automatic row-cap or TTL pruning (`chainmcp_telemetry_events`).
 
-**Exit criteria:** `@chainmcp/storage` supports memory and zero-native-addon SQLite WAL drivers, persists and verifies result handles across process restarts, and passes all unit and tenant-isolation tests.
+**Exit criteria:** `@chainmcp/storage` supports memory and zero-native-addon SQLite WAL drivers, persists and verifies result handles across process restarts, and passes all unit and tenant-isolation tests. Verified in `0.4.0`.
 
 ### Milestone 12: `v0.6.0` — Universal MCP Telemetry & Active Proxy Engine
 
@@ -513,30 +513,99 @@ Expand `@chainmcp/analytics` and `@chainmcp/gateway` to capture comprehensive te
 
 Deliver a visual local-first web studio built atop `@chainmcp/admin` and `@chainmcp/storage` for tool curation, payload optimization, and observability.
 
-- [ ] Visual tool curation: browse discovered endpoints from OpenAPI specs or proxied servers, handpick active tools, and prune unused endpoints to prevent LLM context bloat.
-- [ ] Interactive Projection Playground: test-fire tools against upstream APIs, inspect raw vs projected payloads side by side, and configure `createFieldProjector()` include/exclude paths with live token-saving diffs.
-- [ ] Unified Live Shield & OTel Observability Dashboard reading from shared SQLite WAL or PostgreSQL.
-- [ ] Git-backed bidirectional config synchronization: persist all Studio UI changes directly back to `chainmcp.config.yaml` and descriptor files.
-- [ ] One-click client export snippets for Claude Desktop, Cursor, and Claude Code with secret redaction (`config explain`).
+- [x] Visual tool curation: browse discovered endpoints from OpenAPI specs or proxied servers, handpick active tools, and prune unused endpoints to prevent LLM context bloat.
+- [x] Interactive Projection Playground: test-fire tools against upstream APIs, inspect raw vs projected payloads side by side, and configure `createFieldProjector()` include/exclude paths with live token-saving diffs.
+- [x] Unified Live Shield & OTel Observability Dashboard reading from shared SQLite WAL or memory telemetry storage.
+- [x] Git-backed bidirectional config synchronization: persist all Studio UI changes directly back to `chainmcp.config.yaml` and descriptor files.
+- [x] One-click client export snippets for Claude Desktop, Cursor, and Claude Code with secret redaction (`config explain`).
 
-**Exit criteria:** `chainmcp studio` launches a local zero-dependency UI displaying live invocation metrics from SQLite WAL, allowing interactive field projection testing with token savings visualization.
+**Exit criteria:** `chainmcp studio` launches a local zero-dependency UI displaying live invocation metrics from SQLite WAL, allowing interactive field projection testing with token savings visualization. Verified in `0.7.0`.
 
 ### Milestone 14: `v0.8.0` — Hybrid Lifecycle, Marketplace Meta-MCP & Agent Self-Improvement
 
 Unify dynamic gateway iteration with standalone server exports while enabling agent-assisted tool optimization with human-in-the-loop review.
 
-- [ ] "Stage in Gateway, Eject to Standalone" workflow: hot-load and test contracts dynamically in `@chainmcp/gateway`, then export to standalone Docker/Node projects with `chainmcp export`.
-- [ ] Agent-callable Meta-MCP server: expose compiler, declarative, and admin lifecycle actions as tools for coding agents (Claude, Gemini, Cursor).
-- [ ] Telemetry-driven diagnostics: provide diagnostic tools allowing agents to analyze latency, timeouts, and oversized responses.
-- [ ] Human-in-the-Loop (HITL) approval gates: agents propose field projections or description refinements; modifications require explicit operator approval before atomic revision activation.
+- [x] "Stage in Gateway, Eject to Standalone" workflow: hot-load and test contracts dynamically in `@chainmcp/gateway`, then export to standalone Docker/Node projects with `chainmcp export`.
+- [x] Agent-callable Meta-MCP server: expose compiler, declarative, and admin lifecycle actions as tools for coding agents (Claude, Gemini, Cursor).
+- [x] Telemetry-driven diagnostics: provide diagnostic tools allowing agents to analyze latency, timeouts, and oversized responses.
+- [x] Human-in-the-Loop (HITL) approval gates: agents propose field projections or description refinements; modifications require explicit operator approval before atomic revision activation.
 
-**Exit criteria:** an external agent can analyze tool telemetry, propose a response projection, and have the operator approve the change as a reversible gateway revision.
+A follow-up documentation pass closed the remaining Milestone 14 surface gap:
+`chainmcp agent-server`, `chainmcp diagnostics`, and `chainmcp proposals`
+shipped in `0.8.0` without appearing in `docs/`, so `docs/meta-mcp.md` now
+documents the Meta-MCP server, its 14 tools, the approval gate, the
+diagnostics hint families and storage requirements, and the
+list/diff/approve/reject proposal workflow. Three registry entries
+(`meta-mcp-agent-server`, `telemetry-diagnostics`, `hitl-proposal-approval`)
+tie the page to the M14 command tests, raising `pnpm docs:check` to 18
+capabilities. Documentation-only; no behavior changed.
+
+The last unindexed surfaces are now covered too: `chainmcp doctor` has a
+configuration-triage section in `docs/troubleshooting.md` and finally appears
+in `--help` (it shipped undocumented there), and `chainmcp eject` has
+`docs/eject.md` covering revision resolution, curation, destination-policy
+validation, output layout, and limits, plus a row in the generated-server
+command matrix. Registry entries `cli-doctor` and `gateway-eject-standalone`
+bring `pnpm docs:check` to 20 capabilities.
+
+**Exit criteria:** an external agent can analyze tool telemetry, propose a response projection, and have the operator approve the change as a reversible gateway revision. Verified in `0.8.0`.
 
 ### Milestone 15: `v1.0.0` — Enterprise Release Gates & Production Hardening
 
 - [ ] High-availability cloud validation: load-test multi-replica `@chainmcp/gateway` backed by PostgreSQL (`@chainmcp/storage`) and Redis under sustained traffic.
-- [ ] Soak testing: verify zero memory leaks, bounded SQLite/Postgres growth under high-volume `json_create_handle` blob payloads, and clean drain-then-cancel shutdown.
-- [ ] Documentation and verification parity: 100% link-to-test coverage via `pnpm check` and `pnpm docs:check`.
+- [x] Soak testing: verify bounded retention of result-handle payloads (`@chainmcp/storage` memory and SQLite drivers) under high-volume `json_create_handle` writes, bounded handle caches when warming from persistent storage, and clean drain-then-cancel shutdown with concurrent in-flight sessions.
+- [x] Documentation and verification parity: 100% link-to-test coverage via `pnpm check` and `pnpm docs:check`.
+
+**Status (2026-12-02):** soak coverage is in
+`packages/storage/tests/soak.test.ts`,
+`packages/json-navigation/tests/soak.test.ts`, and the burst-drain case in
+`packages/server/tests/http.test.ts`. They assert that 4,000 memory-driver
+handle payloads and 2,400 SQLite payloads stay TTL-bounded without a background
+job, that 1,000 handle writes stay within the LRU count/byte caps with backing
+rows correspondingly deleted, that cache warming from persistent storage
+respects the caps, and that 25 concurrent sessions complete their in-flight
+tool calls before shutdown. The soak work fixed three retention defects:
+expired blob rows and entries are now pruned on write (amortized every 64
+writes), evicted or expired handles delete their persisted payload, and handle
+entries warmed from storage count against the same caps as fresh ones. It also
+fixed a concurrency defect: `serveHttp` gave the SDK handler a single shared
+`McpServer` instance, so a second concurrent session failed with HTTP 500; the
+factory now builds one instance per session. PostgreSQL growth remains
+unverified because `PostgresStorageDriver` is not implemented (see
+`docs/limitations.md`).
+
+**Status (2026-12-03):** every entry in `docs/capability-evidence.json` now
+cites an executable test. The `token-accounting` entry points at
+`packages/core/tests/token-accounting.test.ts` and `cors-default-disabled` at
+the default-CORS case in `packages/server/tests/http.test.ts`; previously both
+cited markdown. The only remaining documentation citation is the `docOnly`
+`sql-not-implemented` entry, which asserts a negative claim that no test can
+exercise. `scripts/check-doc-capabilities.mjs` now rejects markdown evidence for
+code capabilities and non-test-looking paths, and it exits non-zero when drift
+is printed (it previously printed the drift list but left the exit code at 0,
+so the `pnpm check` gate could pass with broken evidence). Regression coverage
+for both rules and the exit code is in
+`scripts/check-doc-capabilities.test.mjs`.
+
+The same pass audited `docs/limitations.md` against the tree and corrected four
+statements that had gone stale as later milestones landed: the opt-in
+`createResilientUpstreamTransport` (bounded retries for idempotent methods and a
+per-host circuit breaker) was documented as absent, HITL approval was described
+as fully deferred although it guards agent/admin proposals, the SQLite-backed
+`StorageDescriptorRevisionStore` was missing from the descriptor-revision
+boundary, and `chainmcp admin` / `chainmcp studio` were described as having no
+CLI entry point. The matching "no retries" sentence in
+`packages/executor/API.md` was corrected too. Documentation-only; no behavior
+changed.
+
+A follow-up documentation pass closed the remaining Milestone 13 surface gap:
+`chainmcp studio` shipped in `0.7.0` with no page in `docs/`, so `docs/studio.md`
+now documents the command, options, config discovery and storage, the seven
+console panels, the Studio-specific API routes, its security posture, and its
+limits. Two registry entries (`web-studio`, `studio-loopback-guard`) tie the
+page to `packages/cli/tests/studio.test.ts`, raising `pnpm docs:check` to 15
+capabilities, and the stale "No CLI command or configuration schema yet"
+limitation in `docs/declarative-admin.md` was corrected.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 

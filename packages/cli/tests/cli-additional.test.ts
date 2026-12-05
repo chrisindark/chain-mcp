@@ -209,6 +209,17 @@ describe("CLI Additional Execution Tests (cli.ts)", () => {
     expect(Array.isArray(parsed.checks)).toBe(true);
   });
 
+  it("exposes doctor command and options in --help", async () => {
+    outLogs = [];
+    const code = await runCli(["--help"], io);
+    expect(code).toBe(0);
+    const help = outLogs.join("\n");
+    expect(help).toContain(
+      "Validate configuration and report the inbound authentication posture",
+    );
+    expect(help).toContain("doctor:");
+  });
+
   it("handles export failure when spec file is missing", async () => {
     const code = await runCli(
       [

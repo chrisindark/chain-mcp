@@ -326,7 +326,8 @@ export class ResultHandleRegistry {
       throw new ResultHandleExpiredError();
     }
 
-    // Cache in memory LRU
+    // Cache in memory LRU, counting it against the same caps as a fresh
+    // handle so warming from storage cannot grow the cache without bound.
     this.entries.set(handle, {
       document,
       bytes: payload.byteSize,
@@ -337,6 +338,13 @@ export class ResultHandleRegistry {
       principalId: key.principalId,
     });
     this.totalBytes += payload.byteSize;
+    const pKey = this.scopedPrincipal(key);
+    this.principalCounts.set(pKey, (this.principalCounts.get(pKey) ?? 0) + 1);
+    this.tenantCounts.set(
+      key.tenantId,
+      (this.tenantCounts.get(key.tenantId) ?? 0) + 1,
+    );
+    this.evict(key, now);
 
     return document;
   }
@@ -458,6 +466,19 @@ export class ResultHandleRegistry {
     const entry = this.entries.get(handle);
     if (!entry) return;
     this.entries.delete(handle);
+    // Evicted and expired handles are permanently unresolvable, so drop the
+    // persisted copy too; otherwise storage grows with total traffic rather
+    // than with the bounded live handle set.
+    if (this.blobStore) {
+      void this.blobStore
+        .delete(handle, {
+          tenantId: entry.tenantId,
+          principalId: entry.principalId,
+        })
+        .catch(() => {
+          // Best-effort cleanup; the handle is already unknown to this cache.
+        });
+    }
     this.totalBytes -= entry.bytes;
     const pKey = `${entry.tenantId}\0${entry.principalId}`;
     this.principalCounts.set(

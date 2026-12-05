@@ -13,6 +13,9 @@ import { StoragePayloadTooLargeError } from "./types.js";
 
 const DEFAULT_MAX_BLOB_BYTES = 10 * 1024 * 1024; // 10 MiB
 const DEFAULT_MAX_TELEMETRY_ENTRIES = 10_000;
+// Amortized expired-entry cleanup on write. Without it, blob entries for
+// result handles are only removed when read or when pruneExpired() is called.
+const BLOB_PRUNE_WRITE_INTERVAL = 64;
 
 interface MemoryKVEntry {
   serializedValue: string;
@@ -127,6 +130,7 @@ export class MemoryKeyValueStore<T = unknown> implements KeyValueStore<T> {
 
 export class MemoryBlobPayloadStore implements BlobPayloadStore {
   private readonly store = new Map<string, BlobPayload>();
+  private writesSincePrune = 0;
 
   constructor(public readonly namespace: string = "default") {}
 
@@ -163,6 +167,13 @@ export class MemoryBlobPayloadStore implements BlobPayloadStore {
 
     const compKey = this.buildKey(handle, options?.tenantId);
     this.store.set(compKey, payload);
+
+    this.writesSincePrune += 1;
+    if (this.writesSincePrune >= BLOB_PRUNE_WRITE_INTERVAL) {
+      this.writesSincePrune = 0;
+      this.pruneExpiredSync(now);
+    }
+
     return payload;
   }
 
@@ -210,7 +221,10 @@ export class MemoryBlobPayloadStore implements BlobPayloadStore {
   }
 
   public async pruneExpired(): Promise<number> {
-    const now = Date.now();
+    return this.pruneExpiredSync(Date.now());
+  }
+
+  private pruneExpiredSync(now: number): number {
     let count = 0;
     for (const [key, payload] of this.store.entries()) {
       if (payload.expiresAt && now > payload.expiresAt) {
@@ -255,12 +269,30 @@ export class MemoryTelemetryRingBuffer implements TelemetryRingBuffer {
     if (options?.toolName) {
       result = result.filter((e) => e.toolName === options.toolName);
     }
-    if (options?.since) {
+    if (options?.since !== undefined) {
       const since = options.since;
       result = result.filter((e) => e.timestamp >= since);
     }
+    if (options?.until !== undefined) {
+      const until = options.until;
+      result = result.filter((e) => e.timestamp <= until);
+    }
+    if (options?.isError !== undefined) {
+      const isErr = options.isError;
+      result = result.filter((e) => (e.isError ?? false) === isErr);
+    }
+
+    if (options?.order === "desc") {
+      result = [...result].sort((a, b) => b.timestamp - a.timestamp);
+      const offset = options?.offset ?? 0;
+      const limit = options?.limit ?? 100;
+      return result.slice(offset, offset + limit);
+    }
 
     const limit = options?.limit ?? 100;
+    if (options?.offset !== undefined && options.offset > 0) {
+      return result.slice(options.offset, options.offset + limit);
+    }
     return result.slice(-limit);
   }
 

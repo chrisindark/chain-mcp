@@ -1,5 +1,18 @@
+import { createFieldProjector, type Tokenizer } from "@chainmcp/core";
 import type { DeclarativeAuthSchemeMap } from "@chainmcp/declarative";
-import { DynamicGateway } from "@chainmcp/gateway";
+import type {
+  UpstreamTransport,
+  UpstreamTransportRequest,
+  UpstreamTransportResponse,
+} from "@chainmcp/executor";
+import { DynamicGateway, type DynamicGatewayOptions } from "@chainmcp/gateway";
+
+export const defaultTestTokenizer: Tokenizer = {
+  id: "test-tokenizer",
+  measurement: "estimate",
+  count: (text: string) =>
+    !text ? 0 : Math.max(1, Math.ceil(text.length / 4)),
+};
 
 import {
   DeclarativeAdmin,
@@ -64,6 +77,7 @@ export function makeBinding(
       allowedHosts: ["api.example.com"],
     },
     authSchemes,
+    resolveHost: async () => ["8.8.8.8"],
     ...overrides,
   };
 }
@@ -76,8 +90,15 @@ export interface AdminFixture {
 
 export function makeAdmin(
   overrides: Partial<DeclarativeAdminOptions> = {},
+  gatewayOptions: DynamicGatewayOptions = {},
 ): AdminFixture {
-  const gateway = new DynamicGateway();
+  const gateway =
+    overrides.gateway ??
+    new DynamicGateway({
+      projector: createFieldProjector(),
+      tokenizer: defaultTestTokenizer,
+      ...gatewayOptions,
+    });
   const audit: DeclarativeAdminAuditEvent[] = [];
   const admin = new DeclarativeAdmin({
     gateway,
@@ -124,3 +145,29 @@ export function adminRequest(
 }
 
 export const CONTRACT_PATH = "/api/v1/tenants/tenant-a/contracts/users";
+
+export class FakeTransport implements UpstreamTransport {
+  readonly requests: UpstreamTransportRequest[] = [];
+  responder: (
+    request: UpstreamTransportRequest,
+  ) => UpstreamTransportResponse | Promise<UpstreamTransportResponse> = () =>
+    jsonResponse({ ok: true });
+
+  async request(
+    request: UpstreamTransportRequest,
+  ): Promise<UpstreamTransportResponse> {
+    this.requests.push(request);
+    return await this.responder(request);
+  }
+}
+
+export function jsonResponse(
+  body: unknown,
+  status = 200,
+): UpstreamTransportResponse {
+  return {
+    status,
+    headers: { "content-type": "application/json" },
+    body: new TextEncoder().encode(JSON.stringify(body)),
+  };
+}

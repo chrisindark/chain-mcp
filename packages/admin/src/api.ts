@@ -1,4 +1,20 @@
-import type { ToolDefinition } from "@chainmcp/core";
+import { randomBytes } from "node:crypto";
+import {
+  analyzeTelemetryDiagnostics,
+  redactValue,
+  type DiagnosticAnalyzerOptions,
+  type DiagnosticReport,
+  type ToolDiagnosticDescriptor,
+} from "@chainmcp/analytics";
+import {
+  assertFieldSelection,
+  createFieldProjector,
+  type FieldSelection,
+  type Tokenizer,
+  type ToolContext,
+  type ToolDefinition,
+} from "@chainmcp/core";
+import type { StorageDriver, TelemetryEvent } from "@chainmcp/storage";
 import {
   DeclarativeDescriptorError,
   DeclarativeToolSource,
@@ -37,11 +53,20 @@ import {
   type DeclarativeAdminOptions,
   type DeclarativeAdminPublishedRevision,
   type DeclarativeAdminRestoreResult,
+  type DeclarativeAdminStoredRevisionSummary,
   type DeclarativeAdminToolSummary,
   type DescriptorRevisionStore,
+  type ProposalDiffReport,
   type StoredDescriptorRevision,
+  type TelemetryEventResponse,
+  type TelemetryMetricsResponse,
+  type TelemetryMetricsSummary,
+  type TelemetryToolMetrics,
 } from "./types.js";
+import { computeProposalDiffAndSavings } from "./proposals.js";
+import { generateClientExportSnippets } from "./snippets.js";
 import { ADMIN_APP_CSS, ADMIN_APP_JS, ADMIN_INDEX_HTML } from "./ui.js";
+import { createMetaMcpTools, type MetaMcpToolsOptions } from "./agent-tools.js";
 
 const CONTRACT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_BODY_LIMIT = 10 * 1_048_576;
@@ -58,6 +83,224 @@ const UI_HEADERS: Readonly<Record<string, string>> = {
   "content-security-policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+function extractTraceCorrelation(metadata?: Record<string, unknown>): {
+  readonly traceId?: string;
+  readonly spanId?: string;
+} {
+  if (!metadata || typeof metadata !== "object") return {};
+  let traceId =
+    typeof metadata.traceId === "string" ? metadata.traceId : undefined;
+  let spanId =
+    typeof metadata.spanId === "string" ? metadata.spanId : undefined;
+
+  if ((!traceId || !spanId) && typeof metadata.traceparent === "string") {
+    const parts = metadata.traceparent.split("-");
+    if (parts.length >= 4) {
+      if (!traceId && parts[1]?.length === 32) traceId = parts[1];
+      if (!spanId && parts[2]?.length === 16) spanId = parts[2];
+    }
+  }
+
+  return {
+    ...(traceId ? { traceId } : {}),
+    ...(spanId ? { spanId } : {}),
+  };
+}
+
+function formatTelemetryEvent(event: TelemetryEvent): TelemetryEventResponse {
+  const correlation = extractTraceCorrelation(event.metadata);
+  const redactedMetadata = event.metadata
+    ? (redactValue(event.metadata) as Record<string, unknown>)
+    : undefined;
+
+  return {
+    id: event.id,
+    timestamp: event.timestamp,
+    ...(event.tenantId !== undefined ? { tenantId: event.tenantId } : {}),
+    ...(event.toolName !== undefined ? { toolName: event.toolName } : {}),
+    ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+    ...(event.isError !== undefined ? { isError: event.isError } : {}),
+    ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
+    ...(event.cached !== undefined ? { cached: event.cached } : {}),
+    ...(event.tokenCount !== undefined ? { tokenCount: event.tokenCount } : {}),
+    ...correlation,
+    ...(redactedMetadata !== undefined ? { metadata: redactedMetadata } : {}),
+  };
+}
+
+export function computeTelemetryMetrics(
+  events: readonly TelemetryEvent[],
+  since: number,
+  until: number,
+): TelemetryMetricsResponse {
+  const totalRequests = events.length;
+  let totalErrors = 0;
+  let totalCached = 0;
+  let totalTokens = 0;
+  const durations: number[] = [];
+
+  const toolStats = new Map<
+    string,
+    {
+      requests: number;
+      errors: number;
+      cached: number;
+      tokens: number;
+      durations: number[];
+    }
+  >();
+
+  for (const event of events) {
+    if (event.isError) totalErrors++;
+    if (event.cached) totalCached++;
+    if (typeof event.tokenCount === "number" && event.tokenCount > 0) {
+      totalTokens += event.tokenCount;
+    }
+    if (typeof event.durationMs === "number" && event.durationMs >= 0) {
+      durations.push(event.durationMs);
+    }
+
+    const tool = event.toolName || "unknown";
+    let stats = toolStats.get(tool);
+    if (!stats) {
+      stats = {
+        requests: 0,
+        errors: 0,
+        cached: 0,
+        tokens: 0,
+        durations: [],
+      };
+      toolStats.set(tool, stats);
+    }
+    stats.requests++;
+    if (event.isError) stats.errors++;
+    if (event.cached) stats.cached++;
+    if (typeof event.tokenCount === "number") stats.tokens += event.tokenCount;
+    if (typeof event.durationMs === "number")
+      stats.durations.push(event.durationMs);
+  }
+
+  durations.sort((a, b) => a - b);
+  const percentile = (p: number): number => {
+    if (durations.length === 0) return 0;
+    const index = Math.ceil((p / 100) * durations.length) - 1;
+    return durations[Math.max(0, Math.min(index, durations.length - 1))] ?? 0;
+  };
+
+  const avgDurationMs =
+    durations.length > 0
+      ? Math.round(
+          (durations.reduce((acc, v) => acc + v, 0) / durations.length) * 10,
+        ) / 10
+      : 0;
+
+  const errorRate =
+    totalRequests > 0
+      ? Math.round((totalErrors / totalRequests) * 1000) / 1000
+      : 0;
+  const cacheHitRatio =
+    totalRequests > 0
+      ? Math.round((totalCached / totalRequests) * 1000) / 1000
+      : 0;
+  const avgTokensPerRequest =
+    totalRequests > 0 ? Math.round(totalTokens / totalRequests) : 0;
+
+  const summary: TelemetryMetricsSummary = {
+    totalRequests,
+    totalErrors,
+    errorRate,
+    totalCached,
+    cacheHitRatio,
+    totalTokens,
+    avgTokensPerRequest,
+    p50DurationMs: percentile(50),
+    p95DurationMs: percentile(95),
+    p99DurationMs: percentile(99),
+    avgDurationMs,
+  };
+
+  const byTool: TelemetryToolMetrics[] = [...toolStats.entries()]
+    .map(([toolName, stats]) => {
+      const avg =
+        stats.durations.length > 0
+          ? Math.round(
+              (stats.durations.reduce((a, b) => a + b, 0) /
+                stats.durations.length) *
+                10,
+            ) / 10
+          : 0;
+      return {
+        toolName,
+        requests: stats.requests,
+        errors: stats.errors,
+        cached: stats.cached,
+        tokens: stats.tokens,
+        avgDurationMs: avg,
+      };
+    })
+    .sort((a, b) => b.requests - a.requests);
+
+  interface MutableBucket {
+    bucketStart: number;
+    bucketEnd: number;
+    requests: number;
+    errors: number;
+    cached: number;
+    tokens: number;
+  }
+  const bucketCount = 12;
+  const windowDuration = Math.max(1, until - since);
+  const bucketSize = Math.max(1, Math.ceil(windowDuration / bucketCount));
+  const buckets: MutableBucket[] = [];
+
+  for (let i = 0; i < bucketCount; i++) {
+    const bStart = since + i * bucketSize;
+    const bEnd = Math.min(until, bStart + bucketSize);
+    buckets.push({
+      bucketStart: bStart,
+      bucketEnd: bEnd,
+      requests: 0,
+      errors: 0,
+      cached: 0,
+      tokens: 0,
+    });
+  }
+
+  for (const event of events) {
+    if (event.timestamp < since || event.timestamp > until) continue;
+    const bucketIndex = Math.min(
+      bucketCount - 1,
+      Math.max(0, Math.floor((event.timestamp - since) / bucketSize)),
+    );
+    const b = buckets[bucketIndex];
+    if (b) {
+      b.requests++;
+      if (event.isError) b.errors++;
+      if (event.cached) b.cached++;
+      if (typeof event.tokenCount === "number") b.tokens += event.tokenCount;
+    }
+  }
+
+  return {
+    ok: true,
+    window: { since, until },
+    summary,
+    byTool,
+    timeSeries: buckets,
+  };
+}
+
+function createDefaultTokenizer(): Tokenizer {
+  return {
+    id: "approximate-chars-ratio-4",
+    measurement: "estimate",
+    count(text: string): number {
+      if (!text) return 0;
+      return Math.ceil(text.length / 4);
+    },
+  };
+}
 
 /**
  * Self-hosted admin surface for versioned declarative HTTP descriptors.
@@ -79,8 +322,14 @@ export class DeclarativeAdmin {
   readonly #auditSink: DeclarativeAdminOptions["auditSink"];
   readonly #logger: DeclarativeAdminOptions["logger"];
   readonly #store: DescriptorRevisionStore;
+  readonly #storageDriver: StorageDriver | undefined;
+  readonly #configPath: string | undefined;
+  readonly #configObject: unknown | undefined;
+  readonly #serverName: string | undefined;
+  readonly #onConfigSync: DeclarativeAdminOptions["onConfigSync"];
   readonly #transport: DeclarativeAdminOptions["transport"];
   readonly #resolveHost: DeclarativeAdminOptions["resolveHost"];
+  readonly #tokenizer: Tokenizer;
 
   constructor(options: DeclarativeAdminOptions) {
     if (typeof options !== "object" || options === null) {
@@ -125,8 +374,14 @@ export class DeclarativeAdmin {
     this.#auditSink = options.auditSink;
     this.#logger = options.logger;
     this.#store = options.repository ?? new InMemoryDescriptorRevisionStore();
+    this.#storageDriver = options.storageDriver;
+    this.#configPath = options.configPath;
+    this.#configObject = options.configObject;
+    this.#serverName = options.serverName;
+    this.#onConfigSync = options.onConfigSync;
     this.#transport = options.transport;
     this.#resolveHost = options.resolveHost;
+    this.#tokenizer = options.tokenizer ?? createDefaultTokenizer();
     if (
       typeof this.#store !== "object" ||
       this.#store === null ||
@@ -146,6 +401,529 @@ export class DeclarativeAdmin {
   /** The configured revision store, for startup diagnostics. */
   get storeKind(): string {
     return this.#store.kind;
+  }
+
+  /** The configured storage driver, if any. */
+  get storageDriver(): StorageDriver | undefined {
+    return this.#storageDriver;
+  }
+
+  /** The configured configuration file path, if any. */
+  get configPath(): string | undefined {
+    return this.#configPath;
+  }
+
+  get gateway(): DynamicGateway {
+    return this.#gateway;
+  }
+
+  get store(): DescriptorRevisionStore {
+    return this.#store;
+  }
+
+  get bindings(): ReadonlyMap<string, DeclarativeAdminContractBinding> {
+    return this.#bindings;
+  }
+
+  get tokenizer(): Tokenizer {
+    return this.#tokenizer;
+  }
+
+  get onConfigSync(): DeclarativeAdminOptions["onConfigSync"] {
+    return this.#onConfigSync;
+  }
+
+  get transport(): DeclarativeAdminOptions["transport"] {
+    return this.#transport;
+  }
+
+  get resolveHost(): DeclarativeAdminOptions["resolveHost"] {
+    return this.#resolveHost;
+  }
+
+  get now(): () => number {
+    return this.#now;
+  }
+
+  get tokens(): DeclarativeAdminOptions["tokens"] {
+    return this.#tokens;
+  }
+
+  async emitAuditRecord(event: DeclarativeAdminAuditEvent): Promise<void> {
+    await this.emitAudit(event);
+  }
+
+  async publishDescriptors(
+    binding: DeclarativeAdminContractBinding,
+    parsed: readonly ParsedDeclarativeTool[],
+    publisherId: string,
+    rollbackOf?: string,
+  ): Promise<DeclarativeAdminPublishedRevision> {
+    return await this.publishParsedDescriptors(
+      binding,
+      parsed,
+      publisherId,
+      rollbackOf,
+    );
+  }
+
+  createMetaTools(options?: MetaMcpToolsOptions): ToolDefinition[] {
+    return createMetaMcpTools(this, options);
+  }
+
+  /**
+   * Generates a telemetry-driven diagnostic report containing performance analysis,
+   * token bloat identification, cache opportunities, and concrete optimization hints.
+   */
+  async getDiagnostics(
+    options: {
+      tenantId?: string | undefined;
+      contractName?: string | undefined;
+      toolName?: string | undefined;
+      windowMs?: number | undefined;
+      analyzerOptions?: DiagnosticAnalyzerOptions | undefined;
+    } = {},
+  ): Promise<DiagnosticReport> {
+    const targetBindings = [...this.#bindings.values()].filter((b) => {
+      if (options.tenantId && b.tenantId !== options.tenantId) return false;
+      if (options.contractName && b.contractName !== options.contractName)
+        return false;
+      return true;
+    });
+
+    const diagnosticDescriptors: ToolDiagnosticDescriptor[] = [];
+    for (const b of targetBindings) {
+      const active = await this.#store
+        .getActive(b.tenantId, b.contractName)
+        .catch(() => undefined);
+      const activeGw = this.#gateway
+        .getRegistry()
+        .getActiveRevision(b.tenantId, b.contractName);
+      const descriptors =
+        active?.descriptors ??
+        (activeGw?.metadata?.descriptorSet as
+          readonly DeclarativeToolDescriptor[] | undefined) ??
+        [];
+      for (const d of descriptors) {
+        if (options.toolName && d.name !== options.toolName) continue;
+        diagnosticDescriptors.push({
+          contractName: b.contractName,
+          name: d.name,
+          method: d.request.method,
+          requestMethod: d.request.method,
+          policy: {
+            cacheTtlSeconds: d.policy?.cacheTtlSeconds,
+            maxOutputTokens: d.policy?.maxOutputTokens,
+            outputFields: d.policy?.outputFields,
+            timeoutMs: d.policy?.timeoutMs,
+          },
+          inputSchema: d.inputSchema as Record<string, unknown> | undefined,
+        });
+      }
+    }
+
+    const now = this.#now();
+    const windowMs = options.windowMs ?? 3_600_000;
+    let events: TelemetryEvent[] = [];
+    if (this.#storageDriver) {
+      const ring = this.#storageDriver.getTelemetryRingBuffer();
+      events = await ring.query({
+        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+        ...(options.toolName ? { toolName: options.toolName } : {}),
+        since: now - windowMs,
+        until: now,
+        limit: 10_000,
+      });
+    }
+
+    return analyzeTelemetryDiagnostics(events, {
+      now,
+      windowMs,
+      tenantId: options.tenantId,
+      descriptors: diagnosticDescriptors,
+      ...options.analyzerOptions,
+    });
+  }
+
+  /**
+   * Submits a new draft proposal for a contract containing proposed tool descriptors.
+   * Does NOT mutate active runtime gateway state.
+   */
+  async createProposal(options: {
+    tenantId: string;
+    contractName: string;
+    descriptors: readonly unknown[];
+    proposedBy: string;
+    proposalReason?: string | undefined;
+    estimatedTokenSavings?: number | undefined;
+    tokenId?: string | undefined;
+  }): Promise<{
+    summary: DeclarativeAdminStoredRevisionSummary;
+    diff: ProposalDiffReport;
+  }> {
+    const binding = this.#bindings.get(
+      bindingKey(options.tenantId, options.contractName),
+    );
+    if (binding === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No admin binding is configured for tenant '${options.tenantId}' and contract '${options.contractName}'`,
+      );
+    }
+
+    const { evaluation, parsed } = evaluateDescriptorSet({
+      descriptors: options.descriptors,
+      authSchemes: binding.authSchemes,
+    });
+    if (!evaluation.valid) {
+      throw new DeclarativeAdminError(
+        "ADMIN_DESCRIPTOR_INVALID",
+        400,
+        "Proposed descriptors failed validation",
+        evaluation.diagnostics.flatMap((d) => d.issues),
+      );
+    }
+
+    const validatedDescriptors: readonly DeclarativeToolDescriptor[] =
+      parsed.map((tool) => tool.descriptor);
+
+    const activeRecord = await this.readStore(() =>
+      this.#store.getActive(binding.tenantId, binding.contractName),
+    ).catch(() => undefined);
+    const activeGateway = this.#gateway
+      .getRegistry()
+      .getActiveRevision(binding.tenantId, binding.contractName);
+    const activeDescriptors =
+      activeRecord?.descriptors ??
+      (activeGateway?.metadata?.descriptorSet as
+        readonly DeclarativeToolDescriptor[] | undefined) ??
+      [];
+
+    const toolRevisions = parsed.map((tool) => ({
+      name: tool.descriptor.name,
+      revision: tool.revision,
+    }));
+    const toolsetHash = descriptorToolsetHash(toolRevisions);
+    const createdAt = this.#now();
+    const revisionId = createDescriptorRevisionId(
+      binding.tenantId,
+      binding.contractName,
+      toolsetHash,
+      createdAt,
+    );
+
+    const diff = computeProposalDiffAndSavings(
+      activeDescriptors,
+      validatedDescriptors,
+      {
+        proposalRevisionId: revisionId,
+        activeRevisionId: activeRecord?.revisionId ?? activeGateway?.revisionId,
+        tenantId: binding.tenantId,
+        contractName: binding.contractName,
+      },
+    );
+
+    const estimatedSavings =
+      options.estimatedTokenSavings ?? diff.estimatedTotalTokensSavedPerCall;
+
+    const record: StoredDescriptorRevision = {
+      revisionId,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      createdAt,
+      status: "proposal",
+      toolsetHash,
+      descriptors: validatedDescriptors,
+      toolRevisions,
+      proposedBy: options.proposedBy,
+      ...(options.proposalReason !== undefined
+        ? { proposalReason: options.proposalReason }
+        : {}),
+      estimatedTokenSavings: estimatedSavings,
+    };
+
+    try {
+      await this.#store.createRevision(record);
+    } catch (error) {
+      throw mapStoreFailure(error);
+    }
+
+    await this.emitAudit({
+      type: "admin_proposal_created",
+      timestamp: createdAt,
+      route: `proposals/${binding.contractName}`,
+      tokenId: options.tokenId ?? options.proposedBy,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      revisionId,
+      toolCount: record.descriptors.length,
+      reason: options.proposalReason ?? `proposal_by:${options.proposedBy}`,
+    });
+
+    return {
+      summary: toStoredRevisionSummary(record),
+      diff,
+    };
+  }
+
+  /**
+   * Fetches a proposal and its diff against the active contract descriptors.
+   */
+  async getProposalDiff(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+  ): Promise<{
+    proposal: DeclarativeAdminStoredRevisionSummary;
+    diff: ProposalDiffReport;
+  }> {
+    const binding = this.#bindings.get(bindingKey(tenantId, contractName));
+    if (binding === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No admin binding is configured for tenant '${tenantId}' and contract '${contractName}'`,
+      );
+    }
+
+    const record = await this.readStore(() =>
+      this.#store.getRevision(tenantId, contractName, revisionId),
+    );
+    if (record === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Proposal '${revisionId}' was not found for this contract`,
+      );
+    }
+
+    const activeRecord = await this.readStore(() =>
+      this.#store.getActive(binding.tenantId, binding.contractName),
+    ).catch(() => undefined);
+    const activeGateway = this.#gateway
+      .getRegistry()
+      .getActiveRevision(binding.tenantId, binding.contractName);
+    const activeDescriptors =
+      activeRecord?.descriptors ??
+      (activeGateway?.metadata?.descriptorSet as
+        readonly DeclarativeToolDescriptor[] | undefined) ??
+      [];
+
+    const diff = computeProposalDiffAndSavings(
+      activeDescriptors,
+      record.descriptors,
+      {
+        proposalRevisionId: record.revisionId,
+        activeRevisionId: activeRecord?.revisionId ?? activeGateway?.revisionId,
+        tenantId,
+        contractName,
+      },
+    );
+
+    return {
+      proposal: toStoredRevisionSummary(record),
+      diff,
+    };
+  }
+
+  /**
+   * Approves a pending proposal and atomically activates it on the DynamicGateway.
+   */
+  async approveProposal(options: {
+    tenantId: string;
+    contractName: string;
+    revisionId: string;
+    reviewedBy: string;
+    comment?: string | undefined;
+    tokenId?: string | undefined;
+  }): Promise<{
+    ok: boolean;
+    revisionId: string;
+    gatewayRevisionId: string;
+    toolCount: number;
+    status: "active";
+  }> {
+    const binding = this.#bindings.get(
+      bindingKey(options.tenantId, options.contractName),
+    );
+    if (binding === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No admin binding is configured for tenant '${options.tenantId}' and contract '${options.contractName}'`,
+      );
+    }
+
+    const target = await this.readStore(() =>
+      this.#store.getRevision(
+        options.tenantId,
+        options.contractName,
+        options.revisionId,
+      ),
+    );
+    if (target === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Proposal '${options.revisionId}' was not found for this contract`,
+      );
+    }
+    if (target.status !== "proposal" && target.status !== "draft") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_CONFLICT",
+        409,
+        `Revision '${options.revisionId}' is ${target.status}, not a pending proposal`,
+      );
+    }
+
+    const { evaluation, parsed } = evaluateDescriptorSet({
+      descriptors: target.descriptors,
+      authSchemes: binding.authSchemes,
+    });
+    if (!evaluation.valid) {
+      throw new DeclarativeAdminError(
+        "ADMIN_DESCRIPTOR_INVALID",
+        400,
+        "Proposed descriptors failed validation",
+        evaluation.diagnostics.flatMap((d) => d.issues),
+      );
+    }
+
+    const tools = this.buildTools(binding, parsed);
+
+    let gatewayRevision: ContractRevision;
+    try {
+      gatewayRevision = await this.#gateway.publishContract({
+        tenantId: binding.tenantId,
+        contractName: binding.contractName,
+        tools,
+        destinationPolicy: binding.destinationPolicy,
+        ...(binding.limits === undefined ? {} : { limits: binding.limits }),
+        metadata: {
+          source: "declarative",
+          descriptorVersion: 1,
+          descriptorSet: target.descriptors,
+          approvedProposal: options.revisionId,
+          reviewedBy: options.reviewedBy,
+        },
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+
+    try {
+      await this.#store.approveProposal(
+        binding.tenantId,
+        binding.contractName,
+        options.revisionId,
+        gatewayRevision.revisionId,
+        options.reviewedBy,
+        options.comment,
+      );
+    } catch (error) {
+      throw mapStoreFailure(error);
+    }
+
+    await this.emitAudit({
+      type: "admin_proposal_approved",
+      timestamp: this.#now(),
+      route: `proposals/${binding.contractName}/${options.revisionId}/approve`,
+      tokenId: options.tokenId ?? options.reviewedBy,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      revisionId: options.revisionId,
+      gatewayRevisionId: gatewayRevision.revisionId,
+      toolCount: target.descriptors.length,
+      reason: options.comment ?? `approved_by:${options.reviewedBy}`,
+    });
+
+    return {
+      ok: true,
+      revisionId: options.revisionId,
+      gatewayRevisionId: gatewayRevision.revisionId,
+      toolCount: target.descriptors.length,
+      status: "active",
+    };
+  }
+
+  /**
+   * Rejects a pending proposal. Active runtime gateway state is untouched.
+   */
+  async rejectProposal(options: {
+    tenantId: string;
+    contractName: string;
+    revisionId: string;
+    reviewedBy: string;
+    reason?: string | undefined;
+    tokenId?: string | undefined;
+  }): Promise<{
+    ok: boolean;
+    revisionId: string;
+    status: "rejected";
+  }> {
+    const binding = this.#bindings.get(
+      bindingKey(options.tenantId, options.contractName),
+    );
+    if (binding === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No admin binding is configured for tenant '${options.tenantId}' and contract '${options.contractName}'`,
+      );
+    }
+
+    const target = await this.readStore(() =>
+      this.#store.getRevision(
+        options.tenantId,
+        options.contractName,
+        options.revisionId,
+      ),
+    );
+    if (target === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Proposal '${options.revisionId}' was not found for this contract`,
+      );
+    }
+    if (target.status !== "proposal" && target.status !== "draft") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_CONFLICT",
+        409,
+        `Revision '${options.revisionId}' is ${target.status}, not a pending proposal`,
+      );
+    }
+
+    try {
+      await this.#store.rejectProposal(
+        binding.tenantId,
+        binding.contractName,
+        options.revisionId,
+        options.reviewedBy,
+        options.reason,
+      );
+    } catch (error) {
+      throw mapStoreFailure(error);
+    }
+
+    await this.emitAudit({
+      type: "admin_proposal_rejected",
+      timestamp: this.#now(),
+      route: `proposals/${binding.contractName}/${options.revisionId}/reject`,
+      tokenId: options.tokenId ?? options.reviewedBy,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      revisionId: options.revisionId,
+      toolCount: target.descriptors.length,
+      reason: options.reason ?? `rejected_by:${options.reviewedBy}`,
+    });
+
+    return {
+      ok: true,
+      revisionId: options.revisionId,
+      status: "rejected",
+    };
   }
 
   /** HTTP entry point. Never throws; failures become JSON error responses. */
@@ -193,8 +971,20 @@ export class DeclarativeAdmin {
         service: "chainmcp-declarative-admin",
         apiVersion: 1,
         endpoints: [
+          "GET /api/v1/status",
+          "GET /api/v1/healthz",
           "GET /api/v1/contracts",
+          "GET /api/v1/export/snippets",
+          "GET /api/v1/telemetry",
+          "GET /api/v1/telemetry/metrics",
+          "GET /api/v1/tenants/{tenant}/telemetry",
+          "GET /api/v1/tenants/{tenant}/telemetry/metrics",
+          "GET /api/v1/tenants/{tenant}/contracts/{contract}/snippets",
           "GET /api/v1/tenants/{tenant}/contracts/{contract}/tools",
+          "GET /api/v1/tenants/{tenant}/contracts/{contract}/tools/{toolName}",
+          "PATCH /api/v1/tenants/{tenant}/contracts/{contract}/tools/{toolName}",
+          "POST /api/v1/tenants/{tenant}/contracts/{contract}/tools/{toolName}/test",
+          "POST /api/v1/tenants/{tenant}/contracts/{contract}/curate",
           "GET /api/v1/tenants/{tenant}/contracts/{contract}/revisions",
           "GET /api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revisionId}",
           "POST /api/v1/tenants/{tenant}/contracts/{contract}/validate",
@@ -208,6 +998,21 @@ export class DeclarativeAdmin {
     if (segments.length === 1 && segments[0] === "healthz") {
       assertMethod(request, ["GET"]);
       return jsonResponse(200, { status: "ok" });
+    }
+
+    if (segments.length === 1 && segments[0] === "status") {
+      assertMethod(request, ["GET"]);
+      return jsonResponse(200, {
+        status: "ok",
+        service: "chainmcp-studio",
+        apiVersion: 1,
+        storeKind: this.#store.kind,
+        storage: {
+          connected: this.#storageDriver?.isConnected ?? false,
+          driver: this.#storageDriver?.id ?? "none",
+        },
+        contractsCount: this.#bindings.size,
+      });
     }
 
     const principal = await this.authenticate(request, url);
@@ -229,6 +1034,320 @@ export class DeclarativeAdmin {
             allowedHosts: [...binding.destinationPolicy.allowedHosts],
           })),
       });
+    }
+
+    if (segments.length === 1 && segments[0] === "proposals") {
+      assertMethod(request, ["GET"]);
+      const proposals: DeclarativeAdminStoredRevisionSummary[] = [];
+      const contractFilter = url.searchParams.get("contract") ?? undefined;
+      for (const binding of this.#bindings.values()) {
+        if (
+          principal.tenants === "*" ||
+          principal.tenants.includes(binding.tenantId)
+        ) {
+          if (
+            contractFilter !== undefined &&
+            binding.contractName !== contractFilter
+          ) {
+            continue;
+          }
+          const list = await this.readStore(() =>
+            this.#store.listProposals(binding.tenantId, binding.contractName),
+          );
+          proposals.push(...list.map(toStoredRevisionSummary));
+        }
+      }
+      return jsonResponse(200, { proposals, count: proposals.length });
+    }
+
+    if (
+      segments.length === 2 &&
+      segments[0] === "export" &&
+      segments[1] === "snippets"
+    ) {
+      assertMethod(request, ["GET"]);
+      const transportParam = url.searchParams.get("transport");
+      const transport =
+        transportParam === "sse" || transportParam === "stdio"
+          ? transportParam
+          : "stdio";
+      const serverName =
+        url.searchParams.get("name") ?? this.#serverName ?? "chainmcp";
+      const sseUrl = url.searchParams.get("sseUrl") ?? undefined;
+      const snippets = await generateClientExportSnippets({
+        serverName,
+        configPath: this.#configPath,
+        configObject: this.#configObject,
+        transport,
+        sseUrl,
+      });
+      return jsonResponse(200, snippets);
+    }
+
+    if (
+      segments.length === 2 &&
+      segments[0] === "telemetry" &&
+      segments[1] === "metrics"
+    ) {
+      assertMethod(request, ["GET"]);
+      const tenantParam = url.searchParams.get("tenant") ?? undefined;
+      if (
+        tenantParam &&
+        principal.tenants !== "*" &&
+        !principal.tenants.includes(tenantParam)
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_TENANT_FORBIDDEN",
+          403,
+          `Token is not authorized for tenant '${tenantParam}'`,
+        );
+      }
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const now = this.#now();
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : now;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : until - 3_600_000;
+
+      if (!this.#storageDriver) {
+        return jsonResponse(200, computeTelemetryMetrics([], since, until));
+      }
+      const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+      const rawEvents = await ringBuffer.query({
+        ...(tenantParam ? { tenantId: tenantParam } : {}),
+        ...(toolName ? { toolName } : {}),
+        since,
+        until,
+        limit: 10_000,
+      });
+      return jsonResponse(
+        200,
+        computeTelemetryMetrics(rawEvents, since, until),
+      );
+    }
+
+    if (segments.length === 1 && segments[0] === "telemetry") {
+      assertMethod(request, ["GET"]);
+      const tenantParam = url.searchParams.get("tenant") ?? undefined;
+      if (
+        tenantParam &&
+        principal.tenants !== "*" &&
+        !principal.tenants.includes(tenantParam)
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_TENANT_FORBIDDEN",
+          403,
+          `Token is not authorized for tenant '${tenantParam}'`,
+        );
+      }
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const statusParam = url.searchParams.get("status") ?? undefined;
+      const isError =
+        statusParam === "error"
+          ? true
+          : statusParam === "success"
+            ? false
+            : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const limit = url.searchParams.has("limit")
+        ? Math.min(1000, Math.max(1, Number(url.searchParams.get("limit"))))
+        : 100;
+      const offset = url.searchParams.has("offset")
+        ? Math.max(0, Number(url.searchParams.get("offset")))
+        : 0;
+      const orderParam = url.searchParams.get("order");
+      const order = orderParam === "asc" ? "asc" : "desc";
+
+      if (!this.#storageDriver) {
+        return jsonResponse(200, { ok: true, events: [], count: 0 });
+      }
+      const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+      const rawEvents = await ringBuffer.query({
+        ...(tenantParam ? { tenantId: tenantParam } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(isError !== undefined ? { isError } : {}),
+        ...(since !== undefined ? { since } : {}),
+        ...(until !== undefined ? { until } : {}),
+        limit,
+        offset,
+        order,
+      });
+      const events = rawEvents.map(formatTelemetryEvent);
+      return jsonResponse(200, { ok: true, events, count: events.length });
+    }
+
+    if (segments.length === 1 && segments[0] === "diagnostics") {
+      assertMethod(request, ["GET"]);
+      const tenantParam = url.searchParams.get("tenant") ?? undefined;
+      if (
+        tenantParam &&
+        principal.tenants !== "*" &&
+        !principal.tenants.includes(tenantParam)
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_TENANT_FORBIDDEN",
+          403,
+          `Token is not authorized for tenant '${tenantParam}'`,
+        );
+      }
+      const contractName = url.searchParams.get("contract") ?? undefined;
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const tokenBloatThreshold = url.searchParams.has("tokenBloatThreshold")
+        ? Number(url.searchParams.get("tokenBloatThreshold"))
+        : undefined;
+
+      const report = await this.getDiagnostics({
+        tenantId: tenantParam,
+        contractName,
+        toolName,
+        windowMs,
+        analyzerOptions: {
+          ...(tokenBloatThreshold !== undefined ? { tokenBloatThreshold } : {}),
+        },
+      });
+      return jsonResponse(200, report);
+    }
+
+    if (
+      segments.length === 3 &&
+      segments[0] === "tenants" &&
+      segments[2] === "diagnostics"
+    ) {
+      assertMethod(request, ["GET"]);
+      const tenant = segments[1]!;
+      assertTenantAllowed(principal, tenant);
+      const contractName = url.searchParams.get("contract") ?? undefined;
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const tokenBloatThreshold = url.searchParams.has("tokenBloatThreshold")
+        ? Number(url.searchParams.get("tokenBloatThreshold"))
+        : undefined;
+
+      const report = await this.getDiagnostics({
+        tenantId: tenant,
+        contractName,
+        toolName,
+        windowMs,
+        analyzerOptions: {
+          ...(tokenBloatThreshold !== undefined ? { tokenBloatThreshold } : {}),
+        },
+      });
+      return jsonResponse(200, report);
+    }
+
+    if (
+      segments.length === 3 &&
+      segments[0] === "tenants" &&
+      segments[2] === "proposals"
+    ) {
+      assertMethod(request, ["GET"]);
+      const tenant = segments[1]!;
+      assertTenantAllowed(principal, tenant);
+      const contract = url.searchParams.get("contract") ?? undefined;
+      const list = await this.readStore(() =>
+        this.#store.listProposals(tenant, contract),
+      );
+      return jsonResponse(200, {
+        tenantId: tenant,
+        proposals: list.map(toStoredRevisionSummary),
+        count: list.length,
+      });
+    }
+
+    if (
+      segments.length === 4 &&
+      segments[0] === "tenants" &&
+      segments[2] === "telemetry" &&
+      segments[3] === "metrics"
+    ) {
+      assertMethod(request, ["GET"]);
+      const tenant = segments[1]!;
+      assertTenantAllowed(principal, tenant);
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const now = this.#now();
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : now;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : until - 3_600_000;
+
+      if (!this.#storageDriver) {
+        return jsonResponse(200, computeTelemetryMetrics([], since, until));
+      }
+      const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+      const rawEvents = await ringBuffer.query({
+        tenantId: tenant,
+        ...(toolName ? { toolName } : {}),
+        since,
+        until,
+        limit: 10_000,
+      });
+      return jsonResponse(
+        200,
+        computeTelemetryMetrics(rawEvents, since, until),
+      );
+    }
+
+    if (
+      segments.length === 3 &&
+      segments[0] === "tenants" &&
+      segments[2] === "telemetry"
+    ) {
+      assertMethod(request, ["GET"]);
+      const tenant = segments[1]!;
+      assertTenantAllowed(principal, tenant);
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      const statusParam = url.searchParams.get("status") ?? undefined;
+      const isError =
+        statusParam === "error"
+          ? true
+          : statusParam === "success"
+            ? false
+            : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const limit = url.searchParams.has("limit")
+        ? Math.min(1000, Math.max(1, Number(url.searchParams.get("limit"))))
+        : 100;
+      const offset = url.searchParams.has("offset")
+        ? Math.max(0, Number(url.searchParams.get("offset")))
+        : 0;
+      const orderParam = url.searchParams.get("order");
+      const order = orderParam === "asc" ? "asc" : "desc";
+
+      if (!this.#storageDriver) {
+        return jsonResponse(200, { ok: true, events: [], count: 0 });
+      }
+      const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+      const rawEvents = await ringBuffer.query({
+        tenantId: tenant,
+        ...(toolName ? { toolName } : {}),
+        ...(isError !== undefined ? { isError } : {}),
+        ...(since !== undefined ? { since } : {}),
+        ...(until !== undefined ? { until } : {}),
+        limit,
+        offset,
+        order,
+      });
+      const events = rawEvents.map(formatTelemetryEvent);
+      return jsonResponse(200, { ok: true, events, count: events.length });
     }
 
     if (
@@ -257,25 +1376,67 @@ export class DeclarativeAdmin {
 
     if (rest.length === 1) {
       switch (rest[0]) {
+        case "snippets": {
+          assertMethod(request, ["GET"]);
+          const transportParam = url.searchParams.get("transport");
+          const transport =
+            transportParam === "sse" || transportParam === "stdio"
+              ? transportParam
+              : "stdio";
+          const serverName =
+            url.searchParams.get("name") ?? binding.contractName;
+          const sseUrl = url.searchParams.get("sseUrl") ?? undefined;
+          const snippets = await generateClientExportSnippets({
+            serverName,
+            configPath: this.#configPath,
+            configObject: this.#configObject,
+            transport,
+            sseUrl,
+          });
+          return jsonResponse(200, snippets);
+        }
+
         case "tools": {
           assertMethod(request, ["GET"]);
           const active = this.#gateway
             .getRegistry()
             .getActiveRevision(tenantId, contractName);
-          const tools: DeclarativeAdminToolSummary[] = (
-            active?.tools ?? []
-          ).map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            contractRevision: tool.contractRevision ?? "",
-            requiredScopes: [...(tool.operation.requiredScopes ?? [])],
-          }));
+          const activeRecord = await this.#store
+            .getActive(tenantId, contractName)
+            .catch(() => undefined);
+
+          let tools: DeclarativeAdminToolSummary[];
+          if (activeRecord && activeRecord.descriptors.length > 0) {
+            tools = activeRecord.descriptors.map((desc) => ({
+              name: desc.name,
+              description: desc.description,
+              contractRevision: active?.revisionId ?? activeRecord.revisionId,
+              requiredScopes: desc.policy?.requiredScopes
+                ? [...desc.policy.requiredScopes]
+                : [],
+              inputSchema: desc.inputSchema,
+              enabled: desc.enabled !== false,
+            }));
+          } else {
+            tools = (active?.tools ?? []).map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              contractRevision: tool.contractRevision ?? "",
+              requiredScopes: [...(tool.operation.requiredScopes ?? [])],
+              inputSchema: tool.inputSchema,
+              enabled: true,
+            }));
+          }
           return jsonResponse(200, {
             tenantId,
             contractName,
-            revisionId: active?.revisionId ?? null,
+            revisionId: active?.revisionId ?? activeRecord?.revisionId ?? null,
             tools,
           });
+        }
+        case "curate": {
+          assertMethod(request, ["POST"]);
+          return await this.handleCurate(request, binding, route, principal);
         }
         case "revisions": {
           assertMethod(request, ["GET"]);
@@ -285,6 +1446,42 @@ export class DeclarativeAdmin {
             )
           ).map((record) => toStoredRevisionSummary(record));
           return jsonResponse(200, { tenantId, contractName, revisions });
+        }
+        case "proposals": {
+          if (request.method === "GET") {
+            const list = await this.readStore(() =>
+              this.#store.listProposals(tenantId, contractName),
+            );
+            return jsonResponse(200, {
+              tenantId,
+              contractName,
+              proposals: list.map(toStoredRevisionSummary),
+              count: list.length,
+            });
+          }
+          assertMethod(request, ["POST"]);
+          const body = (await readJsonBody(request, this.#maxRequestBytes)) as {
+            descriptors: unknown;
+            proposedBy?: string;
+            proposalReason?: string;
+            estimatedTokenSavings?: number;
+          };
+          const descriptors = readDescriptors(body);
+          const proposedBy =
+            typeof body.proposedBy === "string" &&
+            body.proposedBy.trim().length > 0
+              ? body.proposedBy
+              : principal.tokenId;
+          const result = await this.createProposal({
+            tenantId,
+            contractName,
+            descriptors,
+            proposedBy,
+            proposalReason: body.proposalReason,
+            estimatedTokenSavings: body.estimatedTokenSavings,
+            tokenId: principal.tokenId,
+          });
+          return jsonResponse(201, result);
         }
         case "validate": {
           assertMethod(request, ["POST"]);
@@ -307,6 +1504,33 @@ export class DeclarativeAdmin {
       }
     }
 
+    if (rest.length === 2 && rest[0] === "tools") {
+      if (request.method === "GET") {
+        return await this.handleGetTool(binding, rest[1]!);
+      }
+      assertMethod(request, ["PATCH"]);
+      const toolName = rest[1]!;
+      return await this.handleCurateTool(
+        request,
+        binding,
+        toolName,
+        route,
+        principal,
+      );
+    }
+
+    if (rest.length === 3 && rest[0] === "tools" && rest[2] === "test") {
+      assertMethod(request, ["POST"]);
+      const toolName = rest[1]!;
+      return await this.handleTestTool(
+        request,
+        binding,
+        toolName,
+        route,
+        principal,
+      );
+    }
+
     if (rest.length === 2 && rest[0] === "revisions") {
       assertMethod(request, ["GET"]);
       const revisionId = rest[1] ?? "";
@@ -324,6 +1548,56 @@ export class DeclarativeAdmin {
         ...toStoredRevisionSummary(record),
         descriptorSet: record.descriptors,
       });
+    }
+
+    if (rest.length === 2 && rest[0] === "proposals") {
+      assertMethod(request, ["GET"]);
+      const revisionId = rest[1]!;
+      const diffData = await this.getProposalDiff(
+        tenantId,
+        contractName,
+        revisionId,
+      );
+      return jsonResponse(200, diffData);
+    }
+
+    if (rest.length === 3 && rest[0] === "proposals") {
+      assertMethod(request, ["POST"]);
+      const revisionId = rest[1]!;
+      const action = rest[2]!;
+      if (action === "approve") {
+        const body = (await readJsonBody(request, this.#maxRequestBytes).catch(
+          () => ({}),
+        )) as {
+          comment?: string;
+        };
+        const approved = await this.approveProposal({
+          tenantId,
+          contractName,
+          revisionId,
+          reviewedBy: principal.tokenId,
+          comment: body.comment,
+          tokenId: principal.tokenId,
+        });
+        return jsonResponse(200, approved);
+      }
+      if (action === "reject") {
+        const body = (await readJsonBody(request, this.#maxRequestBytes).catch(
+          () => ({}),
+        )) as {
+          reason?: string;
+        };
+        const rejected = await this.rejectProposal({
+          tenantId,
+          contractName,
+          revisionId,
+          reviewedBy: principal.tokenId,
+          reason: body.reason,
+          tokenId: principal.tokenId,
+        });
+        return jsonResponse(200, rejected);
+      }
+      throw routeNotFound(request);
     }
 
     throw routeNotFound(request);
@@ -510,6 +1784,545 @@ export class DeclarativeAdmin {
     });
 
     return jsonResponse(201, published);
+  }
+
+  private async handleGetTool(
+    binding: DeclarativeAdminContractBinding,
+    toolName: string,
+  ): Promise<Response> {
+    const activeRecord = await this.readStore(() =>
+      this.#store.getActive(binding.tenantId, binding.contractName),
+    ).catch(() => undefined);
+    const activeGateway = this.#gateway
+      .getRegistry()
+      .getActiveRevision(binding.tenantId, binding.contractName);
+
+    if (activeRecord && activeRecord.descriptors.length > 0) {
+      const desc = activeRecord.descriptors.find((d) => d.name === toolName);
+      if (!desc) {
+        throw new DeclarativeAdminError(
+          "ADMIN_TOOL_NOT_FOUND",
+          404,
+          `Tool '${toolName}' was not found in contract '${binding.contractName}'`,
+        );
+      }
+      return jsonResponse(200, {
+        tenantId: binding.tenantId,
+        contractName: binding.contractName,
+        tool: {
+          name: desc.name,
+          description: desc.description,
+          contractRevision:
+            activeGateway?.revisionId ?? activeRecord.revisionId,
+          requiredScopes: desc.policy?.requiredScopes
+            ? [...desc.policy.requiredScopes]
+            : [],
+          inputSchema: desc.inputSchema,
+          enabled: desc.enabled !== false,
+        },
+      });
+    }
+
+    const tool = activeGateway?.tools.find((t) => t.name === toolName);
+    if (!tool) {
+      throw new DeclarativeAdminError(
+        "ADMIN_TOOL_NOT_FOUND",
+        404,
+        `Tool '${toolName}' was not found in contract '${binding.contractName}'`,
+      );
+    }
+
+    return jsonResponse(200, {
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      tool: {
+        name: tool.name,
+        description: tool.description,
+        contractRevision: tool.contractRevision ?? "",
+        requiredScopes: [...(tool.operation.requiredScopes ?? [])],
+        inputSchema: tool.inputSchema,
+        enabled: true,
+      },
+    });
+  }
+
+  private async handleCurateTool(
+    request: Request,
+    binding: DeclarativeAdminContractBinding,
+    toolName: string,
+    route: string,
+    principal: DeclarativeAdminPrincipal,
+  ): Promise<Response> {
+    const body = await readJsonBody(request, this.#maxRequestBytes);
+    if (
+      typeof body !== "object" ||
+      body === null ||
+      typeof (body as { enabled?: unknown }).enabled !== "boolean"
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Curate request body must be a JSON object with a boolean 'enabled' property",
+      );
+    }
+    const targetEnabled = (body as { enabled: boolean }).enabled;
+
+    return await this.executeCurate(
+      binding,
+      [{ toolName, enabled: targetEnabled }],
+      route,
+      principal,
+    );
+  }
+
+  private async handleTestTool(
+    request: Request,
+    binding: DeclarativeAdminContractBinding,
+    toolName: string,
+    route: string,
+    principal: DeclarativeAdminPrincipal,
+  ): Promise<Response> {
+    const body = await readJsonBody(request, this.#maxRequestBytes);
+    if (body !== null && typeof body !== "object") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Test request body must be a JSON object",
+      );
+    }
+    const dict = (body as Record<string, unknown>) ?? {};
+
+    const activeRecord = await this.readStore(() =>
+      this.#store.getActive(binding.tenantId, binding.contractName),
+    ).catch(() => undefined);
+
+    let desc: DeclarativeToolDescriptor | undefined;
+    if (activeRecord && activeRecord.descriptors.length > 0) {
+      desc = activeRecord.descriptors.find((d) => d.name === toolName);
+    }
+
+    if (!desc) {
+      const activeGateway = this.#gateway
+        .getRegistry()
+        .getActiveRevision(binding.tenantId, binding.contractName);
+      if (
+        activeGateway?.metadata &&
+        Array.isArray(activeGateway.metadata.descriptorSet)
+      ) {
+        desc = (
+          activeGateway.metadata
+            .descriptorSet as readonly DeclarativeToolDescriptor[]
+        ).find((d) => d.name === toolName);
+      }
+    }
+
+    if (!desc) {
+      throw new DeclarativeAdminError(
+        "ADMIN_TOOL_NOT_FOUND",
+        404,
+        `Tool '${toolName}' was not found in contract '${binding.contractName}'`,
+      );
+    }
+
+    // Build sandboxed executor for this binding with direct un-cached execution
+    const limits = binding.limits;
+    const transport = binding.transport ?? this.#transport;
+    const resolveHost = binding.resolveHost ?? this.#resolveHost;
+    const executor = createUpstreamExecutor({
+      baseUrl: binding.destinationPolicy.baseUrl,
+      allowedHosts: binding.destinationPolicy.allowedHosts,
+      ...(binding.destinationPolicy.allowInsecureHttp === undefined
+        ? {}
+        : {
+            allowInsecureHttp: binding.destinationPolicy.allowInsecureHttp,
+          }),
+      ...(limits?.maxResponseBytes === undefined
+        ? {}
+        : { maxResponseBytes: limits.maxResponseBytes }),
+      ...(limits?.maxRequestBytes === undefined
+        ? {}
+        : { maxRequestBytes: limits.maxRequestBytes }),
+      ...(limits?.maxRedirects === undefined
+        ? {}
+        : { maxRedirects: limits.maxRedirects }),
+      ...(limits?.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: limits.timeoutMs }),
+      ownerTenantId: binding.tenantId,
+      ...(resolveHost === undefined ? {} : { resolveHost }),
+      ...(transport === undefined ? {} : { transport }),
+      ...(binding.credentialProvider === undefined
+        ? {}
+        : { credentialProvider: binding.credentialProvider }),
+    });
+
+    const source = new DeclarativeToolSource({
+      descriptors: [{ ...desc, enabled: true }],
+      executor,
+      ...(binding.authSchemes === undefined
+        ? {}
+        : { authSchemes: binding.authSchemes }),
+    });
+
+    const [tool] = source.getTools();
+    if (!tool) {
+      throw new DeclarativeAdminError(
+        "ADMIN_TOOL_NOT_FOUND",
+        404,
+        `Failed to bind tool '${toolName}' for testing`,
+      );
+    }
+
+    const testArgs =
+      "arguments" in dict &&
+      typeof dict.arguments === "object" &&
+      dict.arguments !== null
+        ? (dict.arguments as Record<string, unknown>)
+        : {};
+
+    let selection: FieldSelection | undefined;
+    if (
+      "projection" in dict &&
+      typeof dict.projection === "object" &&
+      dict.projection !== null
+    ) {
+      selection = dict.projection as FieldSelection;
+      try {
+        assertFieldSelection(selection);
+      } catch (error) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          `Invalid projection: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else if (desc.policy?.outputFields) {
+      selection = desc.policy.outputFields;
+    }
+
+    const context: ToolContext = {
+      tenantId: binding.tenantId,
+      requestId: `test-${Date.now()}-${randomBytes(4).toString("hex")}`,
+      principal: {
+        id: principal.tokenId,
+        scopes: desc.policy?.requiredScopes ?? [],
+      },
+    };
+
+    const startTime = performance.now();
+    let raw: unknown;
+    try {
+      raw = await tool.execute(testArgs, context);
+    } catch (error) {
+      const executionTimeMs = Math.round(performance.now() - startTime);
+      await this.emitAudit({
+        type: "admin_test_tool",
+        timestamp: this.#now(),
+        route,
+        tokenId: principal.tokenId,
+        tenantId: binding.tenantId,
+        contractName: binding.contractName,
+        toolName,
+        reason: `test_failed:${error instanceof Error ? error.message : String(error)}`,
+      });
+
+      if (this.#storageDriver) {
+        const ring = this.#storageDriver.getTelemetryRingBuffer();
+        await ring
+          .push({
+            id: `tel-${Date.now()}-${randomBytes(4).toString("hex")}`,
+            timestamp: this.#now(),
+            tenantId: binding.tenantId,
+            toolName,
+            durationMs: executionTimeMs,
+            isError: true,
+            errorCode:
+              error instanceof Error && "code" in error
+                ? String((error as { code: unknown }).code)
+                : "TEST_EXECUTION_FAILED",
+            cached: false,
+            metadata: {
+              errorMessage:
+                error instanceof Error ? error.message : String(error),
+              source: "studio_playground",
+            },
+          })
+          .catch(() => undefined);
+      }
+
+      return jsonResponse(400, {
+        ok: false,
+        toolName,
+        executionTimeMs,
+        error: {
+          code:
+            error instanceof Error && "code" in error
+              ? String((error as { code: unknown }).code)
+              : "TEST_EXECUTION_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+
+    const executionTimeMs = Math.round(performance.now() - startTime);
+
+    let projected = raw;
+    if (
+      selection &&
+      ((selection.include && selection.include.length > 0) ||
+        (selection.exclude && selection.exclude.length > 0))
+    ) {
+      const projector = createFieldProjector();
+      projected = projector.project({
+        tool: {
+          name: toolName,
+          output: { fields: selection },
+        } as unknown as ToolDefinition,
+        result: raw,
+        context,
+      });
+    }
+
+    const rawStr = typeof raw === "string" ? raw : JSON.stringify(raw);
+    const projectedStr =
+      typeof projected === "string" ? projected : JSON.stringify(projected);
+    const rawTokens = this.#tokenizer.count(rawStr);
+    const projectedTokens = this.#tokenizer.count(projectedStr);
+    const savedTokens = Math.max(0, rawTokens - projectedTokens);
+    const percentSavings =
+      rawTokens > 0 ? Math.round((savedTokens / rawTokens) * 100) : 0;
+
+    await this.emitAudit({
+      type: "admin_test_tool",
+      timestamp: this.#now(),
+      route,
+      tokenId: principal.tokenId,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      toolName,
+      reason: `test_success:${savedTokens}_tokens_saved`,
+    });
+
+    if (this.#storageDriver) {
+      const ring = this.#storageDriver.getTelemetryRingBuffer();
+      await ring
+        .push({
+          id: `tel-${Date.now()}-${randomBytes(4).toString("hex")}`,
+          timestamp: this.#now(),
+          tenantId: binding.tenantId,
+          toolName,
+          durationMs: executionTimeMs,
+          isError: false,
+          cached: false,
+          tokenCount: projectedTokens,
+          metadata: {
+            rawTokens,
+            projectedTokens,
+            savedTokens,
+            source: "studio_playground",
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return jsonResponse(200, {
+      ok: true,
+      toolName,
+      executionTimeMs,
+      raw,
+      projected,
+      metrics: {
+        rawTokens,
+        projectedTokens,
+        savedTokens,
+        percentSavings,
+        tokenizerId: this.#tokenizer.id,
+      },
+    });
+  }
+
+  private async handleCurate(
+    request: Request,
+    binding: DeclarativeAdminContractBinding,
+    route: string,
+    principal: DeclarativeAdminPrincipal,
+  ): Promise<Response> {
+    const body = await readJsonBody(request, this.#maxRequestBytes);
+    if (typeof body !== "object" || body === null) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Curate request body must be a JSON object",
+      );
+    }
+
+    const dict = body as Record<string, unknown>;
+    const updates: Array<{ toolName: string; enabled: boolean }> = [];
+    if ("toolName" in dict && typeof dict.toolName === "string") {
+      if (typeof dict.enabled !== "boolean") {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "Curate request body property 'enabled' must be a boolean",
+        );
+      }
+      updates.push({
+        toolName: dict.toolName,
+        enabled: dict.enabled,
+      });
+    } else if (
+      "tools" in dict &&
+      typeof dict.tools === "object" &&
+      dict.tools !== null
+    ) {
+      for (const [name, enabled] of Object.entries(
+        dict.tools as Record<string, unknown>,
+      )) {
+        if (typeof enabled !== "boolean") {
+          throw new DeclarativeAdminError(
+            "ADMIN_REQUEST_INVALID",
+            400,
+            `Tool '${name}' enabled value must be a boolean`,
+          );
+        }
+        updates.push({ toolName: name, enabled });
+      }
+    } else {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Curate request must contain 'toolName' and 'enabled', or a 'tools' map",
+      );
+    }
+
+    return await this.executeCurate(binding, updates, route, principal);
+  }
+
+  private async executeCurate(
+    binding: DeclarativeAdminContractBinding,
+    updates: ReadonlyArray<{ toolName: string; enabled: boolean }>,
+    route: string,
+    principal: DeclarativeAdminPrincipal,
+  ): Promise<Response> {
+    if (updates.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "No tool curation updates provided",
+      );
+    }
+
+    const activeRecord = await this.readStore(() =>
+      this.#store.getActive(binding.tenantId, binding.contractName),
+    );
+
+    let descriptors: readonly DeclarativeToolDescriptor[] | undefined =
+      activeRecord?.descriptors;
+
+    if (!descriptors || descriptors.length === 0) {
+      const activeGateway = this.#gateway
+        .getRegistry()
+        .getActiveRevision(binding.tenantId, binding.contractName);
+      if (
+        activeGateway?.metadata &&
+        Array.isArray(activeGateway.metadata.descriptorSet)
+      ) {
+        descriptors = activeGateway.metadata
+          .descriptorSet as readonly DeclarativeToolDescriptor[];
+      }
+    }
+
+    if (!descriptors || descriptors.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_TOOL_NOT_FOUND",
+        404,
+        `No active descriptors found for contract '${binding.contractName}'`,
+      );
+    }
+
+    const updateMap = new Map(updates.map((u) => [u.toolName, u.enabled]));
+    for (const toolName of updateMap.keys()) {
+      if (!descriptors.some((d) => d.name === toolName)) {
+        throw new DeclarativeAdminError(
+          "ADMIN_TOOL_NOT_FOUND",
+          404,
+          `Tool '${toolName}' was not found in contract '${binding.contractName}'`,
+        );
+      }
+    }
+
+    const updatedDescriptors = descriptors.map((desc) => {
+      if (updateMap.has(desc.name)) {
+        return {
+          ...desc,
+          enabled: updateMap.get(desc.name)!,
+        };
+      }
+      return desc;
+    });
+
+    if (updatedDescriptors.every((d) => d.enabled === false)) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Cannot disable all tools: contract must have at least one active tool",
+      );
+    }
+
+    const { evaluation, parsed } = evaluateDescriptorSet({
+      descriptors: updatedDescriptors,
+      authSchemes: binding.authSchemes,
+    });
+
+    if (!evaluation.valid) {
+      return jsonResponse(422, evaluation);
+    }
+
+    const published = await this.publishParsedDescriptors(
+      binding,
+      parsed,
+      principal.tokenId,
+    );
+
+    if (this.#onConfigSync) {
+      for (const [toolName, enabled] of updateMap.entries()) {
+        await this.#onConfigSync({
+          tenantId: binding.tenantId,
+          contractName: binding.contractName,
+          toolName,
+          enabled,
+        });
+      }
+    }
+
+    await this.emitAudit({
+      type: "admin_curate",
+      timestamp: this.#now(),
+      route,
+      tokenId: principal.tokenId,
+      tenantId: binding.tenantId,
+      contractName: binding.contractName,
+      toolName: updates.length === 1 ? updates[0]!.toolName : undefined,
+      enabled: updates.length === 1 ? updates[0]!.enabled : undefined,
+      revisionId: published.revisionId,
+      ...(published.gatewayRevisionId === undefined
+        ? {}
+        : { gatewayRevisionId: published.gatewayRevisionId }),
+      toolCount: published.toolCount,
+      reason: updates
+        .map((u) => `${u.toolName}:${u.enabled ? "enabled" : "disabled"}`)
+        .join(","),
+    });
+
+    return jsonResponse(200, {
+      ok: true,
+      toolName: updates.length === 1 ? updates[0]!.toolName : undefined,
+      enabled: updates.length === 1 ? updates[0]!.enabled : undefined,
+      updates,
+      revisionId: published.revisionId,
+      gatewayRevisionId: published.gatewayRevisionId,
+      toolCount: published.toolCount,
+    });
   }
 
   /**
@@ -854,6 +2667,8 @@ export class DeclarativeAdmin {
         ? {}
         : { gatewayRevisionId: event.gatewayRevisionId }),
       ...(event.toolCount === undefined ? {} : { toolCount: event.toolCount }),
+      ...(event.toolName === undefined ? {} : { toolName: event.toolName }),
+      ...(event.enabled === undefined ? {} : { enabled: event.enabled }),
       ...(event.reason === undefined ? {} : { reason: event.reason }),
     };
     try {

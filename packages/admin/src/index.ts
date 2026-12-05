@@ -1,4 +1,11 @@
 export {
+  analyzeTelemetryDiagnostics,
+  type DiagnosticReport,
+  type OptimizationHint,
+  type ToolDiagnosticDescriptor,
+} from "@chainmcp/analytics";
+export { createMetaMcpTools, type MetaMcpToolsOptions } from "./agent-tools.js";
+export {
   DeclarativeAdmin,
   createDeclarativeAdmin,
   handleDeclarativeAdminRequest,
@@ -36,8 +43,20 @@ export {
   type RunningDeclarativeAdminServer,
 } from "./server.js";
 export {
+  generateClientExportSnippets,
+  type ClientSnippetDefinition,
+  type ClientSnippetsResponse,
+  type GenerateSnippetsOptions,
+  type SnippetEnvInstruction,
+} from "./snippets.js";
+export {
+  computeProposalDiffAndSavings,
+  type ComputeProposalDiffOptions,
+} from "./proposals.js";
+export {
   DECLARATIVE_ADMIN_API_PREFIX,
   DEFAULT_DECLARATIVE_ADMIN_PORT,
+  DEFAULT_STUDIO_PORT,
   DESCRIPTOR_STORE_VERSION,
   DeclarativeAdminError,
   DescriptorStoreError,
@@ -69,6 +88,9 @@ export {
   type DeclarativeAdminToken,
   type DescriptorRevisionStore,
   type DescriptorStoreErrorCode,
+  type ProposalDiffReport,
+  type ProposalToolChanges,
+  type ProposalToolDiff,
   type StoredDescriptorRevision,
   type StoredDescriptorRevisionStatus,
   type DeclarativeAdminToolPreview,

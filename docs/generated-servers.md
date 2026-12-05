@@ -36,6 +36,7 @@ Both modes load `tokenMetrics` during startup. When `tokenMetrics.tokenizer: exa
 | `chainmcp dev`      | Runs dev server with compiled API tools and file watchers               | Runs dev server with local code-defined tools                             | N/A                                                            |
 | `chainmcp export`   | Exports standalone server with pinned `spec/openapi.yaml`               | Exports standalone server copying `src/`, config, and code-first manifest | Fails export if contract is absent                             |
 | `chainmcp diff`     | Compares OpenAPI contracts or manifests for breaking changes            | Compares contract or manifest hashes                                      | Requires target contracts                                      |
+| `chainmcp eject`    | Ejects the active curated gateway revision to a standalone server       | Ejects curated descriptors to a standalone server                         | Requires a gateway or server config with a destination policy  |
 
 ---
 

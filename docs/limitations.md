@@ -29,11 +29,15 @@ These are deliberate boundaries, not defects:
 - **Not an agent framework.** ChainMcp never prompts a model or chooses tools;
   it is the execution and policy layer beneath an MCP client.
 - **No hosted control plane.** There is no SaaS dashboard, usage metering, or
-  audit UI. The only operator surface is the self-hosted declarative admin
-  server, which starts programmatically.
-- **No approval gates.** Sensitive calls can only be gated by client-side
-  confirmation and by not exposing destructive tools. Human-in-the-loop
-  approval is deferred (`ENT-02` in `docs/risk-register.md`).
+  audit UI. The operator surface is self-hosted: `chainmcp admin` serves the
+  declarative admin API and bundled console, and `chainmcp studio` serves the
+  local Web Studio. Both bind to loopback by default.
+- **No approval gate on arbitrary tool calls.** Sensitive calls can only be
+  gated by client-side confirmation and by not exposing destructive tools.
+  Human-in-the-loop review exists only for agent/admin curation proposals
+  (`requireApproval`, enforced by `@chainmcp/admin`), not for every upstream
+  invocation. Tool-call approval gates remain deferred (`ENT-02` in
+  `docs/risk-register.md`).
 - **Stateless invocations.** No conversational or intermediate state is stored
   between tool calls; state lives in the calling agent.
 - **MCP-facing payloads are JSON.** No file-upload, binary streaming, or media
@@ -81,8 +85,12 @@ These are deliberate boundaries, not defects:
 
 ## Upstream executor (`@chainmcp/executor`)
 
-- **No retries, backoff, circuit breakers, or health checks.** Failures surface
-  immediately; retry policy belongs to the caller or deployment.
+- **Retries and circuit breaking are opt-in.** The default transport fails
+  immediately. `createResilientUpstreamTransport` wraps it with bounded
+  exponential backoff for idempotent methods only (GET, HEAD, OPTIONS, PUT,
+  DELETE) plus a per-host circuit breaker; non-idempotent calls (POST, PATCH)
+  are never retried. There are no health checks and no retry of non-idempotent
+  calls, so retry policy for mutations still belongs to the caller.
 - **No streaming, binary bodies, or compression.** Non-JSON media types and any
   `content-encoding` other than `identity` are rejected, and only 2xx responses
   are accepted. Error response bodies are never surfaced to callers.
@@ -179,9 +187,10 @@ exact` with a module or registered factory; no model-specific tokenizer is
 
 - **Descriptor version 1 is JSON-only** for request bodies and responses, and
   has per-tool (not per-document) revisions.
-- **No database adapter for descriptor revisions.** Defaults are in-memory and a
-  single-writer JSON file; there is no cross-process writer lock and no
-  retention pruning.
+- **Descriptor revision storage is single-writer.** Defaults are in-memory and
+  a single-writer JSON file; `StorageDescriptorRevisionStore` adds a shared
+  key-value adapter (memory or SQLite WAL). There is no cross-process writer
+  lock, no retention pruning, and no PostgreSQL adapter.
 - **`DeclarativeAdmin.restore()` must run at startup** after the gateway is
   constructed. Deployments that skip it serve only what the current process
   published.
@@ -191,8 +200,10 @@ exact` with a module or registered factory; no model-specific tokenizer is
   invoked, so preview cannot confirm upstream behavior.
 - **Publishing is not rate-limited** by the admin package. Body and descriptor
   limits are size caps, not quotas.
-- **No CLI entry point for the admin surface**; it starts programmatically and
-  has no hosted UI beyond the bundled console.
+- **The admin surface is self-hosted only.** `chainmcp admin` and
+  `chainmcp studio` start it with a bundled static console. Remote binding
+  requires `--allow-remote` plus a bearer token; there is no hosted UI or
+  managed deployment.
 
 ## Rate limiting (`@chainmcp/rate-limit`)
 
@@ -224,6 +235,10 @@ exact` with a module or registered factory; no model-specific tokenizer is
   tested nor listed as supported.
 - **PostgreSQL is not implemented.** It appears as intended architecture in the
   product notes, but no metadata-store adapter exists in `packages/`.
+- **Soak validation is SQLite-only.** Bounded result-handle growth, retention,
+  and drain-then-cancel shutdown are soak-tested against the memory and SQLite
+  drivers. Multi-replica PostgreSQL storage growth has no driver to exercise and
+  remains unverified.
 - **No hosted or container-managed cleanup.** Orphaned process and container
   cleanup, and multi-OS CI matrices, remain release-hardening work.
 

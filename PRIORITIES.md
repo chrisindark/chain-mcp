@@ -1,8 +1,8 @@
 # ChainMcp Priorities — Local-First Path to 1.0
 
-**Status:** pre-1.0 (`0.6.0`)
+**Status:** pre-1.0 (`0.8.0`)
 **Baseline:** `pnpm check` green (format, lint, build, typecheck, all workspace tests, SBOM, version sync).
-**Scope:** all workspace packages and capabilities. The 0.6.0 release is published to the public npm registry under the `@chainmcp` scope.
+**Scope:** all workspace packages and capabilities. The 0.8.0 release is prepared for publishing to the public npm registry under the `@chainmcp` scope.
 
 This file replaces the open items that were previously spread across `ROADMAP.md`, the remediation plan, and the risk register. `ROADMAP.md` remains the historical delivery record; this file is the active work queue.
 
@@ -729,7 +729,7 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 ### M13-1 — Web Studio foundation, zero-dependency static server & embedded admin app (`chainmcp studio`)
 
-**Status: ready to start.** Build a lightweight, local-first visual Web Studio server command `chainmcp studio` atop `@chainmcp/admin` and `@chainmcp/storage`. Serves an embedded, zero-external-CDN frontend UI asset bundle over HTTP with secure loopback defaults, token authentication, and integration with the active configuration (`chainmcp.config.yaml` / `gateway.config.yaml`).
+**Status: done (2026-11-11).** Added `chainmcp studio` command in `@chainmcp/cli` backed by `@chainmcp/admin` and `@chainmcp/storage`. Serves an embedded, zero-external-CDN UI asset bundle over HTTP on loopback with strict CSP, Host header validation (DNS rebinding defense), and Origin / `Sec-Fetch-Site` verification (anti-CSRF). Exposes `/api/v1/status` for studio UI initialization and authenticated `/api/v1/telemetry` + `/api/v1/tenants/{tenant}/telemetry` querying `@chainmcp/storage` (`TelemetryRingBuffer`). Integrates with `chainmcp.config.yaml` / `gateway.config.yaml` storage configurations (SQLite WAL and Memory). Added unit and integration tests in `packages/admin/tests/api.test.ts` and `packages/cli/tests/studio.test.ts` (7 tests). Additive.
 
 **Do**
 
@@ -749,7 +749,7 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 ### M13-2 — Visual tool curation, endpoint filtering & bidirectional configuration sync
 
-**Status: ready to start.** Allow operators to browse discovered endpoints from OpenAPI specs, declarative descriptors, or proxied MCP servers (`tools/list`), handpick active tools, and prune unused endpoints to prevent LLM context bloat. Changes synchronize bidirectionally with local config files and descriptor stores.
+**Status: done (2026-11-11).** Added visual tool curation and bidirectional configuration sync to Web Studio. Exposes `GET .../tools`, `GET .../tools/{toolName}`, `PATCH .../tools/{toolName}`, and `POST .../curate` in `@chainmcp/admin` with `admin_curate` audit logging. Disabled/pruned tools are excluded from gateway revisions and `tools/list`, failing closed with `TOOL_NOT_FOUND` if called directly. Bidirectional sync (`syncConfigToolCuration`) atomically updates tool `exclude` filters in `chainmcp.config.yaml` and `gateway.config.yaml` multi-contract definitions. Web Studio UI includes interactive Tools & Curation console with schema inspection and live pruning toggles. Added positive, negative, security boundary, and configuration sync integration tests in `packages/admin/tests/api.test.ts` and `packages/cli/tests/studio.test.ts`. Additive.
 
 **Do**
 
@@ -768,7 +768,7 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 ### M13-3 — Interactive Projection Playground with live upstream test-firing & token-saving diffs
 
-**Status: ready to start.** Deliver an interactive playground in Studio to test-fire tools against upstream APIs, inspect raw vs projected payloads side by side, and interactively configure `createFieldProjector()` include/exclude paths with live token-saving calculation.
+**Status: done (2026-11-11).** Delivered interactive projection playground in Studio to test-fire tools against upstream APIs in sandboxed, non-cached mode, inspect raw vs projected payloads side by side, and interactively configure `createFieldProjector()` include/exclude paths with live token-saving calculations and token reduction percentages. Handled error bounds and SSRF destination policy enforcement. Unit and integration tests in `@chainmcp/admin/tests/api.test.ts` and `@chainmcp/cli/tests/studio.test.ts`.
 
 **Do**
 
@@ -787,7 +787,7 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 ### M13-4 — Live Shield & OTel Observability Dashboard from SQLite WAL storage
 
-**Status: ready to start.** Deliver a real-time observability and governance dashboard in Studio reading directly from `@chainmcp/storage` (`TelemetryRingBuffer` / SQLite WAL `chainmcp_telemetry_events`).
+**Status: done (2026-11-11).** Delivered a real-time observability and governance dashboard in Studio reading directly from `@chainmcp/storage` (`TelemetryRingBuffer` / SQLite WAL `chainmcp_telemetry`). Exposes aggregated metrics endpoints (`/api/v1/telemetry/metrics`), filtered events queries (`/api/v1/telemetry`), W3C trace / OTLP span correlation, secret redaction, and an interactive Shield & Observability card in Web Studio UI. Unit and integration tests in `@chainmcp/storage/tests/storage.test.ts`, `@chainmcp/admin/tests/api.test.ts`, and `@chainmcp/cli/tests/studio.test.ts`.
 
 **Do**
 
@@ -806,7 +806,7 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 ### M13-5 — One-click client export snippets with secret redaction
 
-**Status: ready to start.** Provide copy-paste client configuration snippets for Claude Desktop, Cursor, and Claude Code directly within Studio, pre-populated with correct server paths, environment references, and automatic secret redaction.
+**Status: done (2026-11-11).** Delivered one-click copy-ready client export snippets for Claude Desktop (`claude_desktop_config.json`), Cursor (`.cursor/mcp.json`), and Claude Code CLI directly within Web Studio and via API (`GET /api/v1/export/snippets` and `GET /api/v1/tenants/{tenant}/contracts/{contract}/snippets`). Implemented automatic credential redaction using `@chainmcp/config`'s `redactConfigSecrets` and deep sanitization, guaranteeing zero credential leakage across snippets and instructions. Extracted referenced environment variables into host setup instructions for bash and PowerShell. Unit and integration tests in `@chainmcp/admin/tests/snippets.test.ts`, `@chainmcp/admin/tests/api.test.ts`, and `@chainmcp/cli/tests/studio.test.ts`.
 
 **Do**
 
@@ -818,6 +818,74 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 
 - Studio generates valid, copy-ready client configuration snippets with zero credential leakage.
 - Snippets match official client schemas and work out of the box when pasted.
+
+---
+
+## Milestone 14 — Hybrid Lifecycle, Marketplace Meta-MCP & Agent Self-Improvement (`v0.8.0`)
+
+### M14-1 — "Stage in Gateway, Eject to Standalone" workflow (`chainmcp eject` / export integration)
+
+**Status: done (2026-11-16).** Implemented `chainmcp eject` and `chainmcp export --from-gateway` commands to eject curated gateway contracts and active SQLite storage revisions (`StorageDescriptorRevisionStore`) into self-contained, standalone MCP server packages. Prunes disabled and excluded tools while retaining active output field projections, cache policies, and destination policies. Enforces SSRF invariants on destination URLs and generates verified manifests, compiled tools, and deterministic configs without gateway/admin runtime dependencies. Full offline build and execution test suite in `packages/cli/tests/eject.test.ts`.
+
+**Do**
+
+- Add `--from-gateway` or `eject` capability to `chainmcp export` reading active contract descriptors from dynamic gateway / SQLite storage.
+- Generate complete standalone server packages with verified manifest, curated tool subset, and destination policy.
+- Validate generated projects build and pass offline tests without gateway runtime dependencies.
+
+**Acceptance**
+
+- A curated contract in Web Studio / Dynamic Gateway can be ejected to a standalone runnable MCP server with a single command.
+- Ejected server matches the active revision's tools, policies, and projections.
+
+---
+
+### M14-2 — Agent-callable Meta-MCP server (`chainmcp agent-server`)
+
+**Status: done (2026-11-16).** Implemented agent-callable Meta-MCP tools suite via `createMetaMcpTools` in `@chainmcp/admin` and `chainmcp agent-server` CLI command in `@chainmcp/cli`. Exposes 11 agent-callable meta tools (`chainmcp_list_contracts`, `chainmcp_inspect_contract`, `chainmcp_inspect_tools`, `chainmcp_curate_tool`, `chainmcp_configure_projection`, `chainmcp_configure_cache`, `chainmcp_test_tool`, `chainmcp_compile_spec`, `chainmcp_publish_revision`, `chainmcp_list_revisions`, `chainmcp_rollback_revision`) with strict input schemas (`additionalProperties: false`) and tenant boundary isolation. Enforces security invariants preventing cache configuration on mutation methods (POST/PUT/PATCH/DELETE) and preventing disabling all tools. Supports stdio and HTTP transports. Verified via unit and integration tests in `packages/admin/tests/agent-tools.test.ts` and `packages/cli/tests/agent-server.test.ts`.
+
+**Do**
+
+- Create CLI server mode / tool surface exposing schema inspection, tool curation, projection configuration, and test-firing tools.
+- Provide strict tool schemas and error classification for agent invocations.
+- Positive and negative tests asserting agent tool safety bounds.
+
+**Acceptance**
+
+- An MCP client can connect to ChainMcp's Meta-MCP server to inspect, test, and curate tools programmatically.
+
+---
+
+### M14-3 — Telemetry-driven diagnostics & automated optimization hints
+
+**Status: done (2026-11-16).** Implemented diagnostic analyzer engine (`analyzeTelemetryDiagnostics`) in `@chainmcp/analytics` scanning universal MCP telemetry and ring buffers for token bloat, high-frequency uncached read operations, slow upstreams (p95 latency), and elevated error rates. Automatically generates actionable optimization hints with field projection suggestions (excluding verbose fields or selecting key fields) and cache TTL suggestions. Enforces strict security invariants: refuses to recommend caching on mutation operations (POST/PUT/PATCH/DELETE) and maintains tenant boundary isolation. Exposes diagnostics via `chainmcp diagnostics` CLI command (with terminal formatting and JSON export), Web Studio diagnostics panel with KPI summary, DeclarativeAdmin `/api/v1/diagnostics` and `/api/v1/tenants/:tenantId/diagnostics` REST endpoints, and `chainmcp_get_diagnostics` Meta-MCP tool. Full test coverage in `packages/analytics/tests/diagnostics.test.ts`, `packages/admin/tests/agent-tools.test.ts`, `packages/admin/tests/api.test.ts`, and `packages/cli/tests/diagnostics.test.ts`.
+
+**Do**
+
+- Implement diagnostic analyzers scanning telemetry events for high token consumption, frequent uncached calls, and slow upstreams.
+- Generate concrete projection recommendations (suggested field inclusions/exclusions) based on actual payload sizes.
+- Expose diagnostics via API, CLI, and Web Studio.
+
+**Acceptance**
+
+- Studio and Meta-MCP surface clear, data-driven optimization proposals for bloated tool outputs.
+
+---
+
+### M14-4 — Human-in-the-Loop (HITL) approval gates for agent proposals
+
+**Status: done (2026-11-16).** Implemented Human-in-the-Loop (HITL) proposal lifecycle across `@chainmcp/admin` and `@chainmcp/cli`. Added proposal revisions (`draft` | `proposal` | `rejected` | `active` | `superseded`) with durable storage in `DescriptorRevisionStore` (Memory, File, SQLite WAL) and deep diff/savings engine (`computeProposalDiffAndSavings`). Enforced security invariant that agent proposals cannot mutate active gateway runtime state without explicit human operator confirmation. Added `requireApproval` option to `createMetaMcpTools` (defaulting to `true` in `chainmcp agent-server`), creating proposals for all curation/projection/cache mutations, alongside `chainmcp_submit_proposal` and `chainmcp_list_proposals` meta-tools. Added REST endpoints `/api/v1/proposals`, `/api/v1/tenants/:tenant/contracts/:contract/proposals`, `/approve`, and `/reject` with full audit trail logging (`admin_proposal_created`, `admin_proposal_approved`, `admin_proposal_rejected`). Implemented Web Studio proposal review panel with diff modal, token savings estimation, and one-click "Approve & Publish" or "Reject". Added `chainmcp proposals` CLI command supporting `list`, `diff`, `approve`, and `reject` subcommands, terminal diff rendering, and `--json` format. Comprehensive test coverage in `packages/admin/tests/proposals.test.ts`, `packages/admin/tests/agent-tools.test.ts`, `packages/cli/tests/proposals.test.ts`, and `packages/cli/tests/agent-server.test.ts`.
+
+**Do**
+
+- Support draft/proposal state in `DescriptorRevisionStore` alongside active revisions.
+- Provide review UI in Web Studio displaying diffs, estimated token savings, and one-click "Approve & Publish" or "Reject".
+- Audit all proposal reviews with caller identity.
+
+**Acceptance**
+
+- Agent proposals cannot mutate active gateway runtime state without explicit human approval.
+- Approved proposals publish atomically with reversible rollback.
 
 ---
 

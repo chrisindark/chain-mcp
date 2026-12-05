@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-ChainMcp is published to the public npm registry under the `@chainmcp` scope (`0.6.0`).
+ChainMcp is published to the public npm registry under the `@chainmcp` scope (`0.8.0`).
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
@@ -143,6 +143,9 @@ These are initial architectural choices and may change through documented archit
 - `docs/getting-started.md`: runnable end-to-end example and Inspector commands
 - `docs/declarative-tools.md`: versioned declarative HTTP tool descriptors and their execution guarantees
 - `docs/declarative-admin.md`: self-hosted admin API and console for validating, previewing, and publishing descriptors
+- `docs/studio.md`: `chainmcp studio` Web Studio — curation, projection testing, telemetry, diagnostics, proposals, and client snippets
+- `docs/meta-mcp.md`: `chainmcp agent-server` Meta-MCP tools, `chainmcp diagnostics` telemetry hints, and `chainmcp proposals` HITL approval
+- `docs/eject.md`: `chainmcp eject` — turning a curated gateway contract into a standalone server
 - `docs/supported-versions.md`: supported version matrix and lifecycle policy
 - `docs/migration-and-rollback.md`: upgrade and rollback procedures
 - `docs/troubleshooting.md`: error codes, diagnosis, and operational troubleshooting
@@ -158,7 +161,7 @@ These are initial architectural choices and may change through documented archit
 
 ## Project status
 
-ChainMcp is pre-1.0 (currently version `0.6.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
+ChainMcp is pre-1.0 (currently version `0.8.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
 
 The repository contains 16 workspace packages:
 
@@ -179,7 +182,7 @@ The repository contains 16 workspace packages:
 - `@chainmcp/gateway`: multi-tenant dynamic gateway with atomic contract revisions and rollback.
 - `@chainmcp/cli`: developer CLI commands for scaffolding, building, diffing, and serving.
 
-Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. For this branch, `pnpm check` and `pnpm docs:check` both passed before the previous push; exact command output is in the CI logs.
+Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. Code capabilities must cite an executable test (a `tests/` path or `*.test.*`/`*.spec.*` file); only a `docOnly` entry may cite documentation, for negative claims such as an unimplemented store. Drift fails the command with a non-zero exit code. For this branch, `pnpm check` and `pnpm docs:check` both passed before the previous push; exact command output is in the CI logs.
 
 ## CLI commands
 
@@ -194,6 +197,8 @@ node packages/cli/dist/bin.js serve --transport http --port 3333 # Serves Stream
 node packages/cli/dist/bin.js dev                         # Fast authoring loop; loads dist/tools.js or src/tools.ts
 node packages/cli/dist/bin.js gateway serve               # Starts dynamic multi-contract gateway server
 node packages/cli/dist/bin.js export --output ./dist-srv --local-deps /path/to/chain-mcp  # Exports a portable standalone server
+node packages/cli/dist/bin.js eject --contract petstore --local-deps /path/to/chain-mcp   # Ejects a curated gateway contract to a standalone server
+node packages/cli/dist/bin.js doctor                      # Validates config and reports the auth posture
 node packages/cli/dist/bin.js config explain              # Prints resolved config with secrets redacted
 ```
 

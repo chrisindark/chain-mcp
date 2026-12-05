@@ -1,4 +1,5 @@
 import type { Readable, Writable } from "node:stream";
+import type { DiagnosticReport } from "@chainmcp/analytics";
 import type {
   CompileDiagnostic,
   CompileManifest,
@@ -280,6 +281,14 @@ export interface ExportOptions {
   localDeps?: string | undefined;
   dependencyOverrides?: Record<string, string> | undefined;
   cwd?: string | undefined;
+  /** Eject contract from dynamic gateway / SQLite storage. */
+  fromGateway?: boolean | undefined;
+  /** Contract name to export/eject when working with gateway configurations. */
+  contract?: string | undefined;
+  /** Tenant identifier for contract. */
+  tenant?: string | undefined;
+  /** Path to storage database file. */
+  storagePath?: string | undefined;
 }
 
 export interface ExportResult {
@@ -289,6 +298,97 @@ export interface ExportResult {
   filesWritten: readonly string[];
   verifiedReproducible?: boolean | undefined;
   error?: string | undefined;
+}
+
+export interface EjectOptions {
+  config?: string | undefined;
+  contract?: string | undefined;
+  tenant?: string | undefined;
+  storagePath?: string | undefined;
+  output?: string | undefined;
+  force?: boolean | undefined;
+  check?: boolean | undefined;
+  version?: string | undefined;
+  workspaceDependencies?: boolean | undefined;
+  localDeps?: string | undefined;
+  dependencyOverrides?: Record<string, string> | undefined;
+  transport?: "stdio" | "http" | undefined;
+  cwd?: string | undefined;
+}
+
+export interface EjectResult {
+  ok: boolean;
+  contractName: string;
+  outputDir: string;
+  manifest: ProjectManifest;
+  filesWritten: readonly string[];
+  verifiedReproducible?: boolean | undefined;
+  error?: string | undefined;
+}
+
+export interface AgentServerOptions {
+  config?: string | undefined;
+  transport?: "stdio" | "http" | undefined;
+  port?: number | undefined;
+  host?: string | undefined;
+  tenant?: string | undefined;
+  token?: string | undefined;
+  cwd?: string | undefined;
+  stdin?: Readable | undefined;
+  stdout?: Writable | undefined;
+  signal?: AbortSignal | undefined;
+  requireApproval?: boolean | undefined;
+}
+
+export interface AgentServerResult {
+  ok: boolean;
+  serverName: string;
+  toolCount: number;
+  url?: URL | undefined;
+  close: () => Promise<void>;
+  closed: Promise<void>;
+  error?: string | undefined;
+}
+
+export interface DiagnosticsCommandOptions {
+  readonly config?: string | undefined;
+  readonly tenant?: string | undefined;
+  readonly contract?: string | undefined;
+  readonly tool?: string | undefined;
+  readonly window?: number | string | undefined;
+  readonly json?: boolean | undefined;
+  readonly tokenBloatThreshold?: number | undefined;
+  readonly cwd?: string | undefined;
+  readonly io?: CliIo | undefined;
+}
+
+export interface DiagnosticsCommandResult {
+  readonly ok: boolean;
+  readonly report?: DiagnosticReport | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface ProposalsCommandOptions {
+  readonly action?: "list" | "diff" | "approve" | "reject" | undefined;
+  readonly revisionId?: string | undefined;
+  readonly config?: string | undefined;
+  readonly tenant?: string | undefined;
+  readonly contract?: string | undefined;
+  readonly comment?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly json?: boolean | undefined;
+  readonly cwd?: string | undefined;
+  readonly io?: CliIo | undefined;
+}
+
+export interface ProposalsCommandResult {
+  readonly ok: boolean;
+  readonly action: string;
+  readonly proposals?: unknown[] | undefined;
+  readonly proposal?: unknown | undefined;
+  readonly diff?: unknown | undefined;
+  readonly result?: unknown | undefined;
+  readonly error?: string | undefined;
 }
 
 export interface CliIo {

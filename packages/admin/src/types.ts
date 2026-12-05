@@ -1,6 +1,7 @@
-import type { FieldSelection, Logger } from "@chainmcp/core";
+import type { FieldSelection, Logger, Tokenizer } from "@chainmcp/core";
 import type { UpstreamCredentialProvider } from "@chainmcp/auth";
 import type { HostResolver, UpstreamTransport } from "@chainmcp/executor";
+import type { StorageDriver } from "@chainmcp/storage";
 import type {
   DeclarativeAuthSchemeMap,
   DeclarativeDescriptorErrorCode,
@@ -18,8 +19,9 @@ import type {
 /** HTTP prefix for every admin API route. */
 export const DECLARATIVE_ADMIN_API_PREFIX = "/api/v1";
 
-/** Default port for the self-hosted admin surface. */
+/** Default port for the self-hosted admin surface and Web Studio. */
 export const DEFAULT_DECLARATIVE_ADMIN_PORT = 3341;
+export const DEFAULT_STUDIO_PORT = DEFAULT_DECLARATIVE_ADMIN_PORT;
 
 /** Default maximum request body size for descriptor submissions. */
 export const MAX_DECLARATIVE_ADMIN_REQUEST_BYTES = 1_048_576;
@@ -70,10 +72,15 @@ export type DeclarativeAdminAuditEventType =
   | "admin_validate"
   | "admin_preview"
   | "admin_publish"
+  | "admin_curate"
+  | "admin_test_tool"
   | "admin_rollback"
   | "admin_restore"
   | "admin_auth_failed"
-  | "admin_request_rejected";
+  | "admin_request_rejected"
+  | "admin_proposal_created"
+  | "admin_proposal_approved"
+  | "admin_proposal_rejected";
 
 /**
  * Structured admin audit record. It never contains bearer tokens, descriptor
@@ -86,6 +93,8 @@ export interface DeclarativeAdminAuditEvent {
   readonly tokenId?: string | undefined;
   readonly tenantId?: string | undefined;
   readonly contractName?: string | undefined;
+  readonly toolName?: string | undefined;
+  readonly enabled?: boolean | undefined;
   readonly revisionId?: string | undefined;
   readonly gatewayRevisionId?: string | undefined;
   readonly toolCount?: number | undefined;
@@ -112,6 +121,11 @@ export interface DeclarativeAdminOptions {
    */
   readonly repository?: DescriptorRevisionStore;
   /**
+   * Storage driver from @chainmcp/storage (e.g. SqliteStorageDriver or MemoryStorageDriver)
+   * used for persistent descriptor revisions and telemetry queries.
+   */
+  readonly storageDriver?: StorageDriver;
+  /**
    * Transport for descriptor-backed tools. Defaults to the executor's fetch
    * transport. Inject one to stub upstreams instead of calling the network.
    */
@@ -124,6 +138,23 @@ export interface DeclarativeAdminOptions {
   readonly logger?: Logger;
   readonly auditSink?: DeclarativeAdminAuditSink;
   readonly now?: () => number;
+  /** Optional tokenizer used for token counting in playground and metrics. */
+  readonly tokenizer?: Tokenizer | undefined;
+  /** Optional config file path to synchronize with descriptor and tool curation changes. */
+  readonly configPath?: string | undefined;
+  /** Optional parsed config object for export snippet generation. */
+  readonly configObject?: unknown | undefined;
+  /** Optional server name for export snippet generation. */
+  readonly serverName?: string | undefined;
+  /** Optional callback invoked when a tool's enabled/curated state changes. */
+  readonly onConfigSync?:
+    | ((update: {
+        tenantId: string;
+        contractName: string;
+        toolName: string;
+        enabled: boolean;
+      }) => Promise<void>)
+    | undefined;
 }
 
 export type DeclarativeAdminErrorCode =
@@ -134,6 +165,7 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_ROUTE_NOT_FOUND"
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
+  | "ADMIN_TOOL_NOT_FOUND"
   | "ADMIN_REQUEST_INVALID"
   | "ADMIN_REQUEST_TOO_LARGE"
   | "ADMIN_MEDIA_TYPE_UNSUPPORTED"
@@ -252,7 +284,13 @@ export const MAX_STORED_DESCRIPTOR_REVISIONS = 100;
 export const MAX_DESCRIPTOR_STORE_BYTES = 10 * 1_048_576;
 
 export type StoredDescriptorRevisionStatus =
-  "candidate" | "active" | "superseded" | "failed";
+  | "candidate"
+  | "active"
+  | "superseded"
+  | "failed"
+  | "draft"
+  | "proposal"
+  | "rejected";
 
 /**
  * One persisted descriptor revision. Records are immutable once written by the
@@ -276,6 +314,18 @@ export interface StoredDescriptorRevision {
   readonly publishedBy?: string | undefined;
   /** Admin revision this record restores, for rollback history. */
   readonly rollbackOf?: string | undefined;
+  /** Agent or user identity that proposed this revision. */
+  readonly proposedBy?: string | undefined;
+  /** Summary or rationale for the proposed changes. */
+  readonly proposalReason?: string | undefined;
+  /** Estimated context token savings per tool invocation. */
+  readonly estimatedTokenSavings?: number | undefined;
+  /** Operator identity that reviewed (approved or rejected) this proposal. */
+  readonly reviewedBy?: string | undefined;
+  /** Timestamp when the review took place. */
+  readonly reviewedAt?: number | undefined;
+  /** Operator comment or rejection reason. */
+  readonly reviewComment?: string | undefined;
 }
 
 /**
@@ -300,7 +350,7 @@ export interface DescriptorRevisionStore {
     tenantId: string,
     contractName: string,
   ): Promise<StoredDescriptorRevision | undefined>;
-  /** Appends a `candidate` record. Rejects duplicate ids and store limits. */
+  /** Appends a `candidate` or `proposal` record. Rejects duplicate ids and store limits. */
   createRevision(record: StoredDescriptorRevision): Promise<void>;
   /** Marks a candidate active and supersedes the previous active record. */
   activateRevision(
@@ -322,6 +372,28 @@ export interface DescriptorRevisionStore {
     contractName: string,
     revisionId: string,
   ): Promise<void>;
+  /** Lists pending proposals (draft or proposal status) for a tenant/contract. */
+  listProposals(
+    tenantId: string,
+    contractName?: string,
+  ): Promise<readonly StoredDescriptorRevision[]>;
+  /** Atomically activates a pending proposal and supersedes the previous active revision. */
+  approveProposal(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+    gatewayRevisionId: string,
+    reviewedBy: string,
+    comment?: string,
+  ): Promise<StoredDescriptorRevision>;
+  /** Rejects a pending proposal without modifying active runtime gateway state. */
+  rejectProposal(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+    reviewedBy: string,
+    reason?: string,
+  ): Promise<StoredDescriptorRevision>;
 }
 
 export type DescriptorStoreErrorCode =
@@ -359,6 +431,47 @@ export interface DeclarativeAdminStoredRevisionSummary {
   readonly gatewayRevisionId?: string | undefined;
   readonly publishedBy?: string | undefined;
   readonly rollbackOf?: string | undefined;
+  readonly proposedBy?: string | undefined;
+  readonly proposalReason?: string | undefined;
+  readonly estimatedTokenSavings?: number | undefined;
+  readonly reviewedBy?: string | undefined;
+  readonly reviewedAt?: number | undefined;
+  readonly reviewComment?: string | undefined;
+}
+
+export interface ProposalToolChanges {
+  enabled?: { before: boolean; after: boolean } | undefined;
+  description?: { before?: string; after?: string } | undefined;
+  projection?:
+    | {
+        before?: FieldSelection | undefined;
+        after?: FieldSelection | undefined;
+      }
+    | undefined;
+  cache?:
+    | {
+        before?: { ttlSeconds?: number } | undefined;
+        after?: { ttlSeconds?: number } | undefined;
+      }
+    | undefined;
+}
+
+export interface ProposalToolDiff {
+  readonly toolName: string;
+  readonly changeType: "added" | "removed" | "modified" | "unchanged";
+  readonly changes: ProposalToolChanges;
+  readonly estimatedTokensSavedPerCall?: number | undefined;
+}
+
+export interface ProposalDiffReport {
+  readonly proposalRevisionId: string;
+  readonly activeRevisionId?: string | undefined;
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly totalTools: number;
+  readonly changedToolsCount: number;
+  readonly estimatedTotalTokensSavedPerCall: number;
+  readonly toolDiffs: readonly ProposalToolDiff[];
 }
 
 export interface DeclarativeAdminRestoreEntry {
@@ -395,6 +508,8 @@ export interface DeclarativeAdminToolSummary {
   readonly description: string;
   readonly contractRevision: string;
   readonly requiredScopes: readonly string[];
+  readonly inputSchema?: unknown | undefined;
+  readonly enabled?: boolean | undefined;
 }
 
 /** The request field's declared policy is echoed back for UI display. */
@@ -416,3 +531,94 @@ export function descriptorPolicyPreview(
       : { outputFields: policy.outputFields }),
   };
 }
+
+export interface DeclarativeAdminToolTestRequest {
+  readonly arguments?: Record<string, unknown> | undefined;
+  readonly projection?: FieldSelection | undefined;
+}
+
+export interface DeclarativeAdminToolTestMetrics {
+  readonly rawTokens: number;
+  readonly projectedTokens: number;
+  readonly savedTokens: number;
+  readonly percentSavings: number;
+  readonly tokenizerId: string;
+}
+
+export interface DeclarativeAdminToolTestResult {
+  readonly ok: boolean;
+  readonly toolName: string;
+  readonly executionTimeMs: number;
+  readonly raw?: unknown;
+  readonly projected?: unknown;
+  readonly metrics?: DeclarativeAdminToolTestMetrics;
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+  };
+}
+
+export interface TelemetryMetricsSummary {
+  readonly totalRequests: number;
+  readonly totalErrors: number;
+  readonly errorRate: number;
+  readonly totalCached: number;
+  readonly cacheHitRatio: number;
+  readonly totalTokens: number;
+  readonly avgTokensPerRequest: number;
+  readonly p50DurationMs: number;
+  readonly p95DurationMs: number;
+  readonly p99DurationMs: number;
+  readonly avgDurationMs: number;
+}
+
+export interface TelemetryToolMetrics {
+  readonly toolName: string;
+  readonly requests: number;
+  readonly errors: number;
+  readonly cached: number;
+  readonly tokens: number;
+  readonly avgDurationMs: number;
+}
+
+export interface TelemetryTimeBucket {
+  readonly bucketStart: number;
+  readonly bucketEnd: number;
+  readonly requests: number;
+  readonly errors: number;
+  readonly cached: number;
+  readonly tokens: number;
+}
+
+export interface TelemetryMetricsResponse {
+  readonly ok: boolean;
+  readonly window: {
+    readonly since: number;
+    readonly until: number;
+  };
+  readonly summary: TelemetryMetricsSummary;
+  readonly byTool: readonly TelemetryToolMetrics[];
+  readonly timeSeries: readonly TelemetryTimeBucket[];
+}
+
+export interface TelemetryEventResponse {
+  readonly id: string;
+  readonly timestamp: number;
+  readonly tenantId?: string | undefined;
+  readonly toolName?: string | undefined;
+  readonly durationMs?: number | undefined;
+  readonly isError?: boolean | undefined;
+  readonly errorCode?: string | undefined;
+  readonly cached?: boolean | undefined;
+  readonly tokenCount?: number | undefined;
+  readonly traceId?: string | undefined;
+  readonly spanId?: string | undefined;
+  readonly metadata?: Record<string, unknown> | undefined;
+}
+
+export type {
+  ClientSnippetDefinition,
+  ClientSnippetsResponse,
+  GenerateSnippetsOptions,
+  SnippetEnvInstruction,
+} from "./snippets.js";

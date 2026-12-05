@@ -101,7 +101,7 @@ The four navigation tools each accept either the inline `json` argument or a `ha
 
 - `json_create_handle`: stores a document server-side and returns `{ handle, bytes }`.
 
-Handles are tenant- and principal-scoped, opacity-preserving (tenant/principal ids are never embedded), TTL'd, and LRU-bounded per principal, per tenant, and in total (with a total-bytes cap). Unknown, expired, evicted, tampered, cross-tenant, or cross-principal handles all fail with the same stable `RESULT_HANDLE_EXPIRED` error, so handle existence does not leak across scopes. Documents above the byte cap throw `ResultHandleTooLargeError` rather than being silently truncated.
+Handles are tenant- and principal-scoped, opacity-preserving (tenant/principal ids are never embedded), TTL'd, and LRU-bounded per principal, per tenant, and in total (with a total-bytes cap). When an entry is evicted or expires, its persisted payload is deleted too, so backing storage tracks the bounded live set rather than every handle ever minted; documents warmed back into the cache from storage count against the same caps. Unknown, expired, evicted, tampered, cross-tenant, or cross-principal handles all fail with the same stable `RESULT_HANDLE_EXPIRED` error, so handle existence does not leak across scopes. Documents above the byte cap throw `ResultHandleTooLargeError` rather than being silently truncated.
 
 ### Invariants and Limits
 

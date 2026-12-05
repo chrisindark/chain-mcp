@@ -7,7 +7,7 @@ Unified multi-driver persistence, key-value storage, payload/handle store, and t
 - **Zero-Native-Addon SQLite Driver (`node:sqlite`):** Runs on Node.js 22 built-in SQLite in WAL mode (`PRAGMA journal_mode = WAL;`) for safe, concurrent multi-process access across stdio MCP servers and Web Studio UIs without `SQLITE_BUSY` errors.
 - **In-Memory Driver:** Zero-dependency, ephemeral driver for unit tests, CI pipelines, and stateless CLI validation.
 - **Tenant-Scoped Key-Value Store:** Partitioned key-value storage for versioned manifests, revisions, and metadata with TTL expiration.
-- **Bounded Blob Payload Store:** Opaque result handle storage (`json_create_handle`) with enforced byte caps and TTL expiration.
+- **Bounded Blob Payload Store:** Opaque result handle storage (`json_create_handle`) with enforced byte caps and TTL expiration. Expired payloads are pruned automatically on write (amortized, every 64 writes per namespace), so a process that never calls `pruneExpired()` still has a bounded live set.
 - **Non-blocking Telemetry Ring-Buffer:** Batched metric and log emission with automatic row capping and time-based retention pruning.
 
 ## Installation

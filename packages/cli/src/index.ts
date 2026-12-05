@@ -7,6 +7,8 @@ export {
   type LocalDependencyResult,
 } from "./local-deps.js";
 export type {
+  AgentServerOptions,
+  AgentServerResult,
   BuildOptions,
   BuildResult,
   CliIo,
@@ -16,6 +18,10 @@ export type {
   DevResult,
   DiffOptions,
   DiffResult,
+  DiagnosticsCommandOptions,
+  DiagnosticsCommandResult,
+  EjectOptions,
+  EjectResult,
   ExportOptions,
   ExportResult,
   GatewayServeOptions,
@@ -25,6 +31,8 @@ export type {
   LoadSpecOptions,
   LoadedSpec,
   ProjectManifest,
+  ProposalsCommandOptions,
+  ProposalsCommandResult,
   ServeOptions,
   ServeResult,
   ValidateOptions,
@@ -46,6 +54,11 @@ export { configExplainCommand } from "./commands/config.js";
 export { doctorCommand } from "./commands/doctor.js";
 export { adminCommand } from "./commands/admin.js";
 export {
+  studioCommand,
+  type StudioCommandOptions,
+  type StudioCommandResult,
+} from "./commands/studio.js";
+export {
   DEFAULT_CONFIG_FILENAMES,
   findConfigPath,
   loadServerConfigFile,
@@ -61,10 +74,15 @@ export { devCommand } from "./commands/dev.js";
 export { serveCommand } from "./commands/serve.js";
 export { gatewayServeCommand } from "./commands/gateway-serve.js";
 export { exportCommand } from "./commands/export.js";
+export { ejectCommand } from "./commands/eject.js";
+export { agentServerCommand } from "./commands/agent-server.js";
+export { diagnosticsCommand } from "./commands/diagnostics.js";
+export { proposalsCommand } from "./commands/proposals.js";
 
 export {
   attachCompiledToolsArtifact,
   buildCodeFirstManifest,
+  buildDeclarativeManifest,
   buildProjectManifest,
   canonicalJson,
   hashContent,
@@ -73,6 +91,7 @@ export {
   verifyProjectManifest,
   type CodeFirstManifestOptions,
   type CompiledToolsArtifact,
+  type DeclarativeManifestOptions,
   type ManifestOptions,
   type ManifestToolEntry,
   type ManifestVerificationResult,

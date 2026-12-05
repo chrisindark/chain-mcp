@@ -19,6 +19,9 @@ import { StorageError, StoragePayloadTooLargeError } from "./types.js";
 
 const DEFAULT_MAX_BLOB_BYTES = 10 * 1024 * 1024; // 10 MiB
 const DEFAULT_MAX_TELEMETRY_ENTRIES = 10_000;
+// Amortized expired-row cleanup on write. Without it, blob rows for result
+// handles accumulate until a caller happens to invoke pruneExpired().
+const BLOB_PRUNE_WRITE_INTERVAL = 64;
 
 export interface SqliteStorageDriverOptions extends StorageDriverOptions {
   busyTimeoutMs?: number | undefined;
@@ -158,6 +161,8 @@ export class SqliteKeyValueStore<T = unknown> implements KeyValueStore<T> {
 }
 
 export class SqliteBlobPayloadStore implements BlobPayloadStore {
+  private writesSincePrune = 0;
+
   constructor(
     private readonly db: DatabaseSync,
     public readonly namespace: string = "default",
@@ -202,6 +207,12 @@ export class SqliteBlobPayloadStore implements BlobPayloadStore {
       now,
       expiresAt,
     );
+
+    this.writesSincePrune += 1;
+    if (this.writesSincePrune >= BLOB_PRUNE_WRITE_INTERVAL) {
+      this.writesSincePrune = 0;
+      this.pruneExpiredSync();
+    }
 
     return {
       handle,
@@ -291,6 +302,10 @@ export class SqliteBlobPayloadStore implements BlobPayloadStore {
   }
 
   public async pruneExpired(): Promise<number> {
+    return this.pruneExpiredSync();
+  }
+
+  private pruneExpiredSync(): number {
     const stmt = this.db.prepare(`
       DELETE FROM chainmcp_blobs
       WHERE namespace = ? AND expires_at IS NOT NULL AND expires_at < ?
@@ -389,13 +404,27 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
       sql += " AND tool_name = ?";
       params.push(options.toolName);
     }
-    if (options?.since) {
+    if (options?.since !== undefined) {
       sql += " AND timestamp >= ?";
       params.push(options.since);
     }
+    if (options?.until !== undefined) {
+      sql += " AND timestamp <= ?";
+      params.push(options.until);
+    }
+    if (options?.isError !== undefined) {
+      sql += " AND is_error = ?";
+      params.push(options.isError ? 1 : 0);
+    }
 
-    sql += " ORDER BY timestamp ASC LIMIT ?";
+    const order = options?.order === "desc" ? "DESC" : "ASC";
+    sql += ` ORDER BY timestamp ${order} LIMIT ?`;
     params.push(options?.limit ?? 100);
+
+    if (options?.offset !== undefined && options.offset > 0) {
+      sql += " OFFSET ?";
+      params.push(options.offset);
+    }
 
     const stmt = this.db.prepare(sql);
     const rows = stmt.all(...params) as Array<{

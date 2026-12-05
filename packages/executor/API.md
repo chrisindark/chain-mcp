@@ -151,7 +151,7 @@ for (const tool of executor.createTools(result.tools)) runtime.register(tool);
 
 - Upstream credential injection supports static, env, secretStore, and OAuth client credentials.
 - Response schema validation validates upstream responses against compiled schemas (modes: `off`, `warn`, `enforce`), redacting response bodies in logs and error diagnostics.
-- No retries, no streaming or binary response bodies, and no response decompression. Request bodies support JSON, `application/x-www-form-urlencoded`, and `multipart/form-data`; parameter serialization supports query `style: form` with `explode: true` and path/header `style: simple` with `explode: false`, with other styles rejected. Cookie parameters are supported. There is no per-operation `servers` resolution.
+- The default transport does not retry; `createResilientUpstreamTransport` adds bounded backoff for idempotent methods and a per-host circuit breaker. No streaming or binary response bodies, and no response decompression. Request bodies support JSON, `application/x-www-form-urlencoded`, and `multipart/form-data`; parameter serialization supports query `style: form` with `explode: true` and path/header `style: simple` with `explode: false`, with other styles rejected. Cookie parameters are supported. There is no per-operation `servers` resolution.
 - A custom `UpstreamTransport` is trusted adapter code. The executor rechecks response size and JSON shape, but cannot verify that an injected transport connected to the pinned address.
 - DNS resolution is not cancellable at the OS level; an aborted call stops waiting and aborts the HTTP request, but the resolver promise may settle later.
 

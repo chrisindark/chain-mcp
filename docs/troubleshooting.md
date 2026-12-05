@@ -169,3 +169,41 @@ logging:
   level: debug
   destination: stdout
 ```
+
+## 4. Configuration Triage with `chainmcp doctor`
+
+Run `chainmcp doctor` before `serve`, `gateway serve`, or `studio` when a
+startup error is ambiguous. It loads the configuration through the same
+`loadServerConfigFile` path those commands use — YAML/JSON parsing, `${VAR}`
+secret resolution, and schema validation — and reports two checks:
+
+```bash
+node packages/cli/dist/bin.js doctor --config ./chainmcp.config.yaml
+# OK config: /path/to/chainmcp.config.yaml
+# OK auth: optional
+```
+
+| Check    | Passes when                                                                   |
+| :------- | :---------------------------------------------------------------------------- |
+| `config` | The file exists, parses, resolves its secret references, and validates        |
+| `auth`   | Always reported; detail is `required` or `optional` from `requireInboundAuth` |
+
+The command validates the configuration file and reports the inbound
+authentication posture; it does not contact Redis, upstream APIs, or storage,
+so a passing run means "this config file is usable", not "the deployment is
+healthy". Use `/readyz` for dependency readiness.
+
+Config discovery without `--config` is `chainmcp.config.yaml`, then `.yml`,
+then `.json` in the working directory; `CHAINMCP_CONFIG` and `--config` take
+precedence over those filenames.
+
+Failure modes, all exit code `1`:
+
+- No file found: `FAIL config: not found` and `configuration file not found`.
+- Explicit `--config` missing: `FAIL config: missing file`.
+- Parse, unresolved-secret, or schema errors: `FAIL config: <message>`, for
+  example `SECRET_UNRESOLVED` naming the field and variable.
+
+Pass `--json` for a machine-readable result (`{ ok, checks[], error? }`);
+the human form prints one `OK`/`FAIL` line per check. No resolved secret values
+are ever printed.
