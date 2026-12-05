@@ -890,7 +890,7 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
               storageDriver: result.storageDriver,
               storagePath: result.storagePath,
               contractCount: result.contractCount,
-              token: result.token,
+              token: result.token ? "[REDACTED]" : undefined,
             },
             null,
             2,

@@ -265,7 +265,7 @@ export async function agentServerCommand(
         {
           port,
           host,
-          allowUnauthenticatedHttp: true,
+          allowUnauthenticatedHttp: false,
           toolCount: metaTools.length,
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
         },
