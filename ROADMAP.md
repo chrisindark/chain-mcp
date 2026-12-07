@@ -552,7 +552,7 @@ bring `pnpm docs:check` to 20 capabilities.
 
 ### Milestone 15: `v1.0.0` — Enterprise Release Gates & Production Hardening
 
-- [ ] High-availability cloud validation: load-test multi-replica `@chainmcp/gateway` backed by PostgreSQL (`@chainmcp/storage`) and Redis under sustained traffic.
+- [x] High-availability cloud validation: load-test multi-replica `@chainmcp/gateway` backed by PostgreSQL (`@chainmcp/storage`) and Redis under sustained traffic.
 - [x] Soak testing: verify bounded retention of result-handle payloads (`@chainmcp/storage` memory and SQLite drivers) under high-volume `json_create_handle` writes, bounded handle caches when warming from persistent storage, and clean drain-then-cancel shutdown with concurrent in-flight sessions.
 - [x] Documentation and verification parity: 100% link-to-test coverage via `pnpm check` and `pnpm docs:check`.
 
@@ -622,6 +622,27 @@ telemetry pruning, and close/reopen persistence. The HA item stays open: the
 sustained multi-replica gateway load test against Postgres and Redis has not
 been run, and there is no migration runner, pool tuning guidance, or failover
 validation yet.
+
+**Status (2026-12-07):** the multi-replica HA load test is implemented in
+`packages/gateway/tests/ha.integration.test.ts` and runs in CI as the
+`ha-integration` job. It starts three independent gateway replicas, each with
+its own PostgreSQL pool and Redis client, serves MCP over Streamable HTTP, and
+drives 1,200 calls (400 per replica, 25-way concurrency) through every replica.
+It verifies globally shared tenant quotas through Redis, Redis-backed caching
+within a replica, cross-replica PostgreSQL key-value and result-handle
+persistence, shared telemetry aggregation, and continued service plus payload
+readability after one replica is closed. Local validation on 2026-12-07
+measured p50 27.8–28.9 ms and p95 49.2–52.6 ms across two runs. `docs/high-availability.md` documents the
+topology, sizing, probes, outage behavior, rolling deploys, and remaining gaps.
+
+The validation also surfaced a control-plane gap: revision IDs are generated
+per process, and cache keys include the revision ID, so replicas that
+independently publish the same contract do not reuse each other's Redis cache
+entries. A shared revision registry or stable cross-replica revision identity is
+not implemented; rate limits, key-value data, result handles, and telemetry are
+shared. Automatic failover, session migration, a migration runner, and
+sustained PostgreSQL retention soak coverage also remain open; they are
+recorded in `docs/limitations.md` rather than implied by this checkbox.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 

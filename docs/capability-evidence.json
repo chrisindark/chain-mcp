@@ -192,6 +192,15 @@
       "testNeedle": "PostgresStorageDriver (integration)"
     },
     {
+      "id": "high-availability-validation",
+      "doc": "docs/high-availability.md",
+      "claim": "starts three independent gateway replicas",
+      "source": "packages/gateway/src/gateway.ts",
+      "export": "DynamicGateway",
+      "test": "packages/gateway/tests/ha.integration.test.ts",
+      "testNeedle": "Multi-replica gateway HA validation"
+    },
+    {
       "id": "no-metadata-store",
       "doc": "README.md",
       "claim": "there is still no separate database metadata store or migration runner",

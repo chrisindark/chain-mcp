@@ -166,7 +166,11 @@ exact` with a module or registered factory; no model-specific tokenizer is
 
 - **Gateway contract revisions are in memory.** A restart drops published
   revisions unless the deployment republishes them; there is no database-backed
-  contract registry.
+  contract registry. Revision IDs are generated per process (timestamp plus a
+  per-registry counter), so independently bootstrapped replicas produce
+  different IDs. Because cache keys include the revision ID, those replicas do
+  not reuse each other's Redis cache entries; rate limits, key-value records,
+  result-handle payloads, and telemetry are still shared.
 - **Publishing replaces a contract's toolset** rather than merging sources.
 - **Multi-tenant mode requires resolvable tenant context.** Without an inbound
   verifier or an explicit tenant fallback the gateway refuses to start. JWT
@@ -239,11 +243,15 @@ exact` with a module or registered factory; no model-specific tokenizer is
   optional `pg` peer dependency, creates its schema with idempotent DDL and no
   migration runner, and has no connection failover or read/write splitting.
   Pool size is per process, so `replicas × maxPoolSize` must fit the server's
-  `max_connections`.
-- **Soak validation is SQLite-only for retention.** Bounded result-handle
-  growth, retention, and drain-then-cancel shutdown are soak-tested against the
-  memory and SQLite drivers. PostgreSQL has functional integration tests but
-  the multi-replica high-availability load test (Milestone 15) has not run.
+  `max_connections`. The multi-replica data plane is load-tested in
+  `packages/gateway/tests/ha.integration.test.ts` (see
+  `docs/high-availability.md`); automatic failover, leader election, and
+  session migration are not implemented.
+- **Retention soak validation is memory and SQLite only.** Bounded
+  result-handle growth, retention, and drain-then-cancel shutdown are soak-tested
+  against the memory and SQLite drivers. PostgreSQL has functional integration
+  tests and the HA load test above, but no sustained-retention soak run of its
+  own.
 - **No hosted or container-managed cleanup.** Orphaned process and container
   cleanup, and multi-OS CI matrices, remain release-hardening work.
 
@@ -259,6 +267,7 @@ exact` with a module or registered factory; no model-specific tokenizer is
 | Declarative tools   | `docs/declarative-tools.md`           |
 | Declarative admin   | `docs/declarative-admin.md`           |
 | Deployment          | `docs/deployment.md`                  |
+| High availability   | `docs/high-availability.md`           |
 | Supported versions  | `docs/supported-versions.md`          |
 | Risks and deferrals | `docs/risk-register.md`, `ROADMAP.md` |
 | Release gates       | `RELEASES.md`                         |

@@ -266,6 +266,8 @@ For clustered deployments using Redis for distributed caching (`@chainmcp/cache-
 - **Key Partitioning:** Caching keys use the configured `cache.redis.keyPrefix` (default `chainmcp:cache:`) while rate limiter keys use `rateLimit.redis.keyPrefix` (default `chainmcp:ratelimit:`), allowing both subsystems to operate safely against the same Redis cluster without key collision.
 - **Outage Policy:** When Redis is degraded or unreachable, distributed caching fails open (bypassing the cache without failing the tool invocation), while rate limiting follows `rateLimit.failurePolicy` (failing closed with `UPSTREAM_FAILURE` by default to protect upstreams, or failing open if explicitly configured).
 
+For a multi-replica gateway topology, including PostgreSQL pool sizing, session affinity, the validated HA load test, and rolling-deploy steps, see [`docs/high-availability.md`](./high-availability.md).
+
 ### Liveness and Readiness Probes
 
 Three probe endpoints are served on the HTTP server:
