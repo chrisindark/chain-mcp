@@ -247,11 +247,15 @@ exact` with a module or registered factory; no model-specific tokenizer is
   `packages/gateway/tests/ha.integration.test.ts` (see
   `docs/high-availability.md`); automatic failover, leader election, and
   session migration are not implemented.
-- **Retention soak validation is memory and SQLite only.** Bounded
-  result-handle growth, retention, and drain-then-cancel shutdown are soak-tested
-  against the memory and SQLite drivers. PostgreSQL has functional integration
-  tests and the HA load test above, but no sustained-retention soak run of its
-  own.
+- **Retention soak validation covers every driver but is not a long-duration
+  production soak.** The PostgreSQL retention soak covers the PostgreSQL driver:
+  `packages/storage/tests/postgres.integration.test.ts` drives sustained
+  short-TTL result-handle payload and telemetry writes and asserts that live
+  rows and retained bytes stay TTL- and capacity-bounded. Bounded result-handle
+  growth and drain-then-cancel shutdown are also soak-tested against the memory
+  and SQLite drivers. These runs last seconds against an ephemeral database, not
+  hours, and PostgreSQL physical space is reclaimed by autovacuum rather than by
+  the driver.
 - **No hosted or container-managed cleanup.** Orphaned process and container
   cleanup, and multi-OS CI matrices, remain release-hardening work.
 

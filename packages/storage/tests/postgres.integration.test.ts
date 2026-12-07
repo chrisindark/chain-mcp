@@ -1,3 +1,4 @@
+import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -23,16 +24,20 @@ describePostgres("PostgresStorageDriver (integration)", () => {
   const namespace = (name: string) => `${name}_${runId}`;
 
   let storage: ReturnType<typeof createPostgresStorageDriver>;
+  // A separate pool for inspecting what the driver actually left in the tables.
+  let observer: Pool;
 
   beforeAll(async () => {
     storage = createPostgresStorageDriver({ url, maxPoolSize: 4 });
     await storage.init();
+    observer = new Pool({ connectionString: url, max: 2 });
   });
 
   afterAll(async () => {
     if (!storage) return;
     await storage.getTelemetryRingBuffer().clear();
     await storage.close();
+    await observer.end();
   });
 
   beforeEach(async () => {
@@ -248,6 +253,118 @@ describePostgres("PostgresStorageDriver (integration)", () => {
       "ev-4",
       "ev-5",
     ]);
+  });
+
+  it("PostgreSQL retention soak: keeps live blob rows and bytes bounded under sustained short-TTL writes", async () => {
+    const soakNamespace = namespace("soak-blobs");
+    const blobs = storage.getBlobPayloadStore(soakNamespace);
+    const payload = JSON.stringify({
+      records: Array.from({ length: 86 }, (_, index) => ({
+        id: index,
+        name: `record-${index}`,
+        active: index % 2 === 0,
+      })),
+    });
+    const payloadBytes = Buffer.byteLength(payload, "utf8");
+
+    const batches = 8;
+    const perBatch = 200;
+    const totalWrites = batches * perBatch;
+    const writtenBytes = totalWrites * payloadBytes;
+    const ttlMs = 100;
+
+    const measure = async (): Promise<{ rows: number; bytes: number }> => {
+      const result = await observer.query<{ rows: string; bytes: string }>(
+        `SELECT COUNT(*)::text AS rows,
+                COALESCE(SUM(byte_size), 0)::text AS bytes
+         FROM chainmcp_blobs WHERE namespace = $1`,
+        [soakNamespace],
+      );
+      const row = result.rows[0]!;
+      return { rows: Number(row.rows), bytes: Number(row.bytes) };
+    };
+
+    let peakRows = 0;
+    let peakBytes = 0;
+    let handle = 0;
+    try {
+      for (let batch = 0; batch < batches; batch += 1) {
+        for (let index = 0; index < perBatch; index += 1) {
+          handle += 1;
+          await blobs.put(`rhv1.soak-${handle}`, payload, {
+            tenantId: "tenant-soak",
+            principalId: "load",
+            ttlMs,
+          });
+        }
+        const live = await measure();
+        peakRows = Math.max(peakRows, live.rows);
+        peakBytes = Math.max(peakBytes, live.bytes);
+        // Age the batch past its TTL; the next batch's amortized write-time
+        // sweep reclaims it without any background job.
+        await new Promise((resolve) => setTimeout(resolve, ttlMs + 40));
+      }
+
+      // Retention is TTL-bounded, not traffic-bounded: the live set never
+      // approaches the volume written, and the retained bytes stay proportional
+      // to one batch rather than to everything written.
+      expect(peakRows).toBeLessThan(totalWrites / 2);
+      expect(peakBytes).toBeLessThan(writtenBytes / 2);
+
+      await new Promise((resolve) => setTimeout(resolve, ttlMs + 40));
+      expect(await blobs.pruneExpired()).toBeGreaterThanOrEqual(0);
+      expect(await measure()).toEqual({ rows: 0, bytes: 0 });
+      expect(await blobs.get(`rhv1.soak-${handle}`)).toBeNull();
+    } finally {
+      await observer.query("DELETE FROM chainmcp_blobs WHERE namespace = $1", [
+        soakNamespace,
+      ]);
+    }
+  });
+
+  it("PostgreSQL retention soak: keeps the telemetry ring bounded under sustained pushes", async () => {
+    const maxEntries = 250;
+    // The driver caches the first ring buffer it builds, and the shared
+    // instance is already pinned to capacity 4 by `beforeEach`. Use a dedicated
+    // driver so this soak exercises its own retention capacity.
+    const soakStorage = createPostgresStorageDriver({ url, maxPoolSize: 2 });
+    await soakStorage.init();
+    try {
+      const ring = soakStorage.getTelemetryRingBuffer({ maxEntries });
+      await ring.clear();
+
+      const batches = 30;
+      const perBatch = 100;
+      // Strictly increasing timestamps keep "newest" unambiguous even when a
+      // batch lands inside one wall-clock millisecond.
+      const baseTimestamp = Date.now();
+      let lastId = "";
+      for (let batch = 0; batch < batches; batch += 1) {
+        const events = Array.from({ length: perBatch }, (_, index) => {
+          lastId = `soak-ev-${batch}-${index}`;
+          return {
+            id: lastId,
+            timestamp: baseTimestamp + batch * perBatch + index,
+            tenantId: "tenant-soak",
+            toolName: "soak_tool",
+          };
+        });
+        await ring.pushBatch(events);
+      }
+
+      const retained = await ring.query({ limit: maxEntries + 100 });
+      expect(retained).toHaveLength(maxEntries);
+      expect(retained[retained.length - 1]?.id).toBe(lastId);
+
+      const count = await observer.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM chainmcp_telemetry",
+      );
+      expect(Number(count.rows[0]!.count)).toBe(maxEntries);
+
+      await ring.clear();
+    } finally {
+      await soakStorage.close();
+    }
   });
 
   it("survives a close and reopen against the same database", async () => {

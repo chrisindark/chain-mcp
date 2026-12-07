@@ -201,6 +201,15 @@
       "testNeedle": "Multi-replica gateway HA validation"
     },
     {
+      "id": "postgres-retention-soak",
+      "doc": "docs/limitations.md",
+      "claim": "The PostgreSQL retention soak covers the PostgreSQL driver",
+      "source": "packages/storage/src/postgres.ts",
+      "export": "PostgresStorageDriver",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgreSQL retention soak"
+    },
+    {
       "id": "no-metadata-store",
       "doc": "README.md",
       "claim": "there is still no separate database metadata store or migration runner",

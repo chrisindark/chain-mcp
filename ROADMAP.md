@@ -640,9 +640,22 @@ per process, and cache keys include the revision ID, so replicas that
 independently publish the same contract do not reuse each other's Redis cache
 entries. A shared revision registry or stable cross-replica revision identity is
 not implemented; rate limits, key-value data, result handles, and telemetry are
-shared. Automatic failover, session migration, a migration runner, and
-sustained PostgreSQL retention soak coverage also remain open; they are
-recorded in `docs/limitations.md` rather than implied by this checkbox.
+shared. Automatic failover, session migration, and a migration runner also
+remain open; they are recorded in `docs/limitations.md` rather than implied by
+this checkbox.
+
+**Status (2026-12-07, PostgreSQL retention soak):** the PostgreSQL driver now
+has its own soak coverage in
+`packages/storage/tests/postgres.integration.test.ts`, run by the
+`postgres-integration` CI job against a real Postgres service. It drives 1,600
+short-TTL result-handle payload writes (eight batches aged past their TTL) and
+3,000 telemetry events through the ring buffer, and asserts that the live blob
+rows and retained bytes stay bounded relative to the written volume, that the
+amortized write-time sweep and `pruneExpired()` leave no expired rows, and that
+the telemetry table holds exactly its configured capacity rather than the full
+push volume. Both cases passed on 2026-12-07 against `postgres:16-alpine` across
+repeated runs. This is a seconds-long retention soak, not a multi-hour
+production soak; PostgreSQL physical space remains subject to autovacuum.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 
