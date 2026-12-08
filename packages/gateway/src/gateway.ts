@@ -52,7 +52,11 @@ export class DynamicGateway implements ToolRuntime {
 
   constructor(options: DynamicGatewayOptions = {}) {
     this.options = options;
-    this.registry = new ContractRegistry();
+    this.registry = new ContractRegistry(
+      options.revisionIds !== undefined
+        ? { revisionIds: options.revisionIds }
+        : {},
+    );
     this.activeRuntime = this.buildEmptyRuntime();
     if (options.onToolsChanged) {
       this.toolChangeListeners.add(options.onToolsChanged);

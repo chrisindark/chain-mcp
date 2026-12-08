@@ -10,7 +10,7 @@ The implementation is provided by `@chainmcp/gateway`.
 
 Each `ContractRevision` contains:
 
-- **`revisionId`:** Immutable, deterministic digest-based identifier (e.g. `rev_<hash>`).
+- **`revisionId`:** Immutable digest-based identifier (e.g. `rev_<hash>`). Derived per process by default; with `revisionIds: content` it is derived from the revision content and policy, so independent replicas agree on it (ADR 0035).
 - **`contractName`:** Contract name (1-64 alphanumeric characters, underscores, or hyphens).
 - **`tenantId`:** Tenant that owns and is authorized to access the revision.
 - **`sourceHash`:** SHA-256 integrity hash of the raw contract source or tool definitions.
@@ -82,6 +82,7 @@ server:
   host: 0.0.0.0
   port: 3333
   path: /mcp
+revisionIds: content # Optional: "process" (default) or "content"
 contracts:
   - name: customers
     tenantId: tenant-crm
@@ -94,6 +95,28 @@ contracts:
       requiredScopes:
         - crm:read
 ```
+
+## Revision identity across replicas
+
+By default (`revisionIds: "process"`) a revision ID combines a timestamp with a
+per-registry counter, so every publication is unique to the process that made
+it. That is correct for a single instance, but two replicas that publish the
+same contract independently get different IDs, and because cache keys include
+`contractRevision`, they cannot reuse each other's cached results.
+
+Set `revisionIds: content` (config) or `new DynamicGateway({ revisionIds:
+"content" })` (programmatic) on every replica of a multi-replica deployment.
+The ID then hashes the tenant, contract, source hash, sorted tool names,
+destination policy, required scopes, and limits. Identical content derives the
+same ID everywhere, so shared caches line up, and republishing unchanged
+content is idempotent: it returns the existing revision, its original
+`createdAt` and metadata, and does not append a duplicate history entry.
+
+Cache reuse assumes identical content means identical behavior. Manually
+supplied tools with the same name, description, and schema but different
+handler code derive the same ID. The registry is still process-local; content
+addressing aligns identities, it does not replicate revisions. See ADR 0035
+and [`docs/high-availability.md`](./high-availability.md).
 
 ## Programmatic usage
 

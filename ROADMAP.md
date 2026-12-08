@@ -657,6 +657,24 @@ push volume. Both cases passed on 2026-12-07 against `postgres:16-alpine` across
 repeated runs. This is a seconds-long retention soak, not a multi-hour
 production soak; PostgreSQL physical space remains subject to autovacuum.
 
+**Status (2026-12-08, shared revision identity):** the control-plane gap is
+closed for cache reuse. `ContractRegistry` and `DynamicGateway` accept
+`revisionIds: "process" | "content"` (ADR 0035). With `"content"`, the revision
+ID is a digest of the tenant, contract, source hash, sorted tool names,
+normalized destination policy, required scopes, and limits, so independently
+bootstrapped replicas that publish identical content derive the same ID.
+Because cache keys include `contractRevision`, those replicas now reuse each
+other's Redis entries. Republishing unchanged content is idempotent: it returns
+the existing revision (original `createdAt`/metadata, one history entry).
+`gateway.config.yaml` exposes the same switch as top-level `revisionIds`, wired
+through `chainmcp gateway serve`. The HA integration suite now boots every
+replica with `revisionIds: "content"` and asserts that a second replica serves
+the first replica's cached value with a `hit` and without executing the tool;
+two local runs passed on 2026-12-08 against `postgres:16-alpine` and
+`redis:7-alpine`. The registry itself remains process-local: revisions are not
+replicated, and a persisted registry, automatic failover, session migration,
+and a schema migration runner are still open in `docs/limitations.md`.
+
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 
 ## Deferred and out of scope

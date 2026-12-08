@@ -5,7 +5,13 @@ import {
   type ContractDestinationPolicy,
   type ContractRevision,
   GatewayError,
+  type RevisionIdStrategy,
 } from "./types.js";
+
+export interface ContractRegistryOptions {
+  /** Revision ID derivation. Defaults to `process` (pre-existing behavior). */
+  readonly revisionIds?: RevisionIdStrategy | undefined;
+}
 
 export interface CreateRevisionOptions {
   readonly tenantId: string;
@@ -31,11 +37,20 @@ export interface RollbackResult {
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
+function digestPrefix(basis: string): string {
+  return createHash("sha256").update(basis).digest("hex").slice(0, 16);
+}
+
 export class ContractRegistry {
   private readonly revisionsById = new Map<string, ContractRevision>();
   private readonly revisionsByContract = new Map<string, string[]>();
   private readonly activeByContract = new Map<string, string>();
+  private readonly revisionIds: RevisionIdStrategy;
   private revisionCounter = 0;
+
+  constructor(options: ContractRegistryOptions = {}) {
+    this.revisionIds = options.revisionIds ?? "process";
+  }
 
   /**
    * Creates an immutable candidate revision. Validates destination policy,
@@ -88,14 +103,21 @@ export class ContractRegistry {
       }
     }
 
-    this.revisionCounter++;
     const timestamp = options.now ? options.now() : Date.now();
-    const hashBasis = `${options.tenantId}:${options.contractName}:${options.sourceHash}:${timestamp}:${this.revisionCounter}:${[...toolNames].sort().join(",")}`;
-    const revisionDigest = createHash("sha256")
-      .update(hashBasis)
-      .digest("hex")
-      .slice(0, 16);
-    const revisionId = `rev_${revisionDigest}`;
+    const revisionId =
+      this.revisionIds === "content"
+        ? this.contentRevisionId(options, toolNames)
+        : this.processRevisionId(options, timestamp, toolNames);
+
+    // Content-addressed republication is idempotent: identical content maps to
+    // the existing revision, its original createdAt/metadata, and one history
+    // entry. This is what lets replicas converge on a shared revision ID.
+    if (this.revisionIds === "content") {
+      const existing = this.revisionsById.get(revisionId);
+      if (existing) {
+        return existing;
+      }
+    }
 
     // Stamp tools with the revisionId if not already stamped
     const stampedTools: readonly ToolDefinition[] = options.tools.map(
@@ -367,6 +389,48 @@ export class ContractRegistry {
       }
     }
     return results;
+  }
+
+  private processRevisionId(
+    options: CreateRevisionOptions,
+    timestamp: number,
+    toolNames: ReadonlySet<string>,
+  ): string {
+    this.revisionCounter++;
+    const hashBasis = `${options.tenantId}:${options.contractName}:${options.sourceHash}:${timestamp}:${this.revisionCounter}:${[...toolNames].sort().join(",")}`;
+    return `rev_${digestPrefix(hashBasis)}`;
+  }
+
+  private contentRevisionId(
+    options: CreateRevisionOptions,
+    toolNames: ReadonlySet<string>,
+  ): string {
+    const limits = options.limits;
+    const hashBasis = JSON.stringify({
+      domain: "chainmcp.contract-revision.v1",
+      tenantId: options.tenantId,
+      contractName: options.contractName,
+      sourceHash: options.sourceHash,
+      toolNames: [...toolNames].sort(),
+      destination: {
+        baseUrl: options.destinationPolicy.baseUrl,
+        allowedHosts: options.destinationPolicy.allowedHosts
+          .map((host) => normalizeAllowedHost(host))
+          .sort(),
+        allowInsecureHttp: options.destinationPolicy.allowInsecureHttp === true,
+      },
+      requiredScopes: [...(options.authConfig?.requiredScopes ?? [])].sort(),
+      limits:
+        limits === undefined
+          ? null
+          : {
+              timeoutMs: limits.timeoutMs ?? null,
+              maxResponseBytes: limits.maxResponseBytes ?? null,
+              maxRequestBytes: limits.maxRequestBytes ?? null,
+              maxRedirects: limits.maxRedirects ?? null,
+            },
+    });
+    return `rev_${digestPrefix(hashBasis)}`;
   }
 
   private assertNoToolCollisionsWithOtherActiveContracts(

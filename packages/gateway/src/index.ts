@@ -1,6 +1,7 @@
 export {
   ContractRegistry,
   type ActivationResult,
+  type ContractRegistryOptions,
   type CreateRevisionOptions,
   type RollbackResult,
 } from "./registry.js";
@@ -26,6 +27,7 @@ export {
   type PublishProxyContractOptions,
   type ProxyDestinationConfig,
   type ProxyTransportType,
+  type RevisionIdStrategy,
   type ToolSummary,
 } from "./types.js";
 export {

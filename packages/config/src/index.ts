@@ -856,6 +856,9 @@ export const GatewayConfigSchema = z
     // Declared on the gateway schema so the gateway deployment can also serve
     // dependency readiness; the CLI wires `buildReadinessDeps` into `serveHttp`.
     contracts: z.array(GatewayContractConfigSchema).default([]),
+    // `content` makes every replica that publishes identical contract content
+    // derive the same revision IDs, so shared caches are reused across replicas.
+    revisionIds: z.enum(["process", "content"]).default("process"),
   })
   .strict();
 

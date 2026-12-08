@@ -39,7 +39,8 @@ import { DynamicGateway } from "../src/index.js";
  * every replica. It asserts the properties an HA deployment depends on:
  *
  * - tenant quotas are enforced globally through Redis, not per replica;
- * - a cached result is served from the shared Redis store on a repeat call;
+ * - a cached result written by one replica is served from the shared Redis
+ *   store by a different replica (`revisionIds: "content"`);
  * - result-handle payloads written by one replica are readable by another, and
  *   survive the loss of the replica that wrote them;
  * - telemetry from every replica lands in the shared Postgres ring buffer;
@@ -47,9 +48,9 @@ import { DynamicGateway } from "../src/index.js";
  *
  * The contract registry is intentionally process-local: every replica is
  * configured by publishing the same contract and tool definitions at start-up.
- * Revision IDs are still generated per process, so replicas do not share
- * Redis cache entries (the cache key includes `contractRevision`).
- * Cross-replica revision propagation is not implemented; see
+ * `revisionIds: "content"` makes those independent publications derive the
+ * same revision IDs, so cache keys (which include `contractRevision`) line up
+ * across replicas. The registry itself is not shared; see
  * `docs/high-availability.md`.
  */
 const postgresUrl = process.env.CHAINMCP_TEST_POSTGRES_URL;
@@ -248,6 +249,7 @@ describeHa("Multi-replica gateway HA validation (integration)", () => {
           authorizationPartition: () => "read",
         },
         metrics,
+        revisionIds: "content",
       });
       const executions = new Map<string, number>();
       const destinationPolicy = {
@@ -442,10 +444,29 @@ describeHa("Multi-replica gateway HA validation (integration)", () => {
       .map((event) => event.cacheOutcome);
     expect(outcomes).toEqual(["miss", "hit"]);
 
-    // Cache keys include the contract revision, and revision IDs are stamped
-    // per process. A replica that publishes the same contract independently
-    // therefore executes the call instead of reusing this entry; that gap is
-    // recorded in docs/high-availability.md rather than asserted as a failure.
+    // Independently bootstrapped replicas converge on one revision ID, so a
+    // different replica reuses the Redis entry instead of executing upstream.
+    expect(
+      replicas[1]!.gateway
+        .getRegistry()
+        .getActiveRevision(CACHE_TENANT, "ha-cache")?.revisionId,
+    ).toBe(
+      replicas[0]!.gateway
+        .getRegistry()
+        .getActiveRevision(CACHE_TENANT, "ha-cache")?.revisionId,
+    );
+
+    const crossReplica = await callTool(replicas[1]!, CACHE_TENANT, "ha_read", {
+      seq: 7,
+    });
+    expect(crossReplica.isError).toBe(false);
+    expect(crossReplica.value).toEqual(warm.value);
+    expect(replicas[1]!.executions.get("ha_read")).toBeUndefined();
+    expect(
+      replicas[1]!.metrics.events
+        .filter((event) => event.toolName === "ha_read")
+        .map((event) => event.cacheOutcome),
+    ).toEqual(["hit"]);
   }, 60_000);
 
   it("shares persisted state and telemetry through PostgreSQL", async () => {

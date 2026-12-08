@@ -210,6 +210,15 @@
       "testNeedle": "PostgreSQL retention soak"
     },
     {
+      "id": "shared-revision-identity",
+      "doc": "docs/high-availability.md",
+      "claim": "so independent replicas derive the same revision IDs",
+      "source": "packages/gateway/src/registry.ts",
+      "export": "ContractRegistry",
+      "test": "packages/gateway/tests/registry.test.ts",
+      "testNeedle": "derives the same revision ID for identical content in separate registries"
+    },
+    {
       "id": "no-metadata-store",
       "doc": "README.md",
       "claim": "there is still no separate database metadata store or migration runner",

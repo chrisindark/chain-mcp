@@ -1803,6 +1803,17 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
       expect(config.contracts[0]?.autoActivate).toBe(true);
     });
 
+    it("defaults revision IDs to process and accepts content addressing", () => {
+      const base = { version: 1, name: "gw", contracts: [] };
+      expect(parseGatewayConfig(base).revisionIds).toBe("process");
+      expect(
+        parseGatewayConfig({ ...base, revisionIds: "content" }).revisionIds,
+      ).toBe("content");
+      expect(
+        safeParseGatewayConfig({ ...base, revisionIds: "shared" }).success,
+      ).toBe(false);
+    });
+
     it("rejects invalid contract names or missing destinations", () => {
       const result = safeParseGatewayConfig({
         version: 1,

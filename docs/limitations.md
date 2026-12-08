@@ -166,11 +166,16 @@ exact` with a module or registered factory; no model-specific tokenizer is
 
 - **Gateway contract revisions are in memory.** A restart drops published
   revisions unless the deployment republishes them; there is no database-backed
-  contract registry. Revision IDs are generated per process (timestamp plus a
-  per-registry counter), so independently bootstrapped replicas produce
-  different IDs. Because cache keys include the revision ID, those replicas do
-  not reuse each other's Redis cache entries; rate limits, key-value records,
-  result-handle payloads, and telemetry are still shared.
+  contract registry. Revision IDs are generated per process by default
+  (timestamp plus a per-registry counter), so independently bootstrapped
+  replicas produce different IDs and do not reuse each other's Redis cache
+  entries. `revisionIds: "content"` (ADR 0035) makes replicas that publish
+  identical content derive the same ID and reuse cached results, but it does
+  not replicate revisions. Cache reuse under content addressing assumes
+  identical content means identical behavior; manually supplied tools with the
+  same name, description, and schema but different handlers are
+  indistinguishable. Rate limits, key-value records, result-handle payloads,
+  and telemetry are shared regardless.
 - **Publishing replaces a contract's toolset** rather than merging sources.
 - **Multi-tenant mode requires resolvable tenant context.** Without an inbound
   verifier or an explicit tenant fallback the gateway refuses to start. JWT

@@ -7,8 +7,10 @@ persistence. It describes the validated topology, the results of the Milestone
 [`docs/limitations.md`](./limitations.md).
 
 > **Status:** data-plane HA is validated. The control plane is not shared yet:
-> each replica publishes its own contract revisions, and revision IDs are
-> generated per process. See [Known gaps](#known-gaps).
+> each replica publishes its own contract revisions. Set
+> `revisionIds: "content"` so independent replicas derive the same revision IDs
+> and reuse each other's cached results (ADR 0035). See
+> [Known gaps](#known-gaps).
 
 ## Topology
 
@@ -43,24 +45,49 @@ can move between replicas.
 
 ## What is shared
 
-| State                        | Backend                                        | Shared across replicas |
-| ---------------------------- | ---------------------------------------------- | ---------------------- |
-| Tenant/principal/tool quotas | Redis (`DistributedRateLimiter`, atomic Lua)   | Yes                    |
-| Concurrency permits          | Redis (`DistributedRateLimiter`)               | Yes                    |
-| Cached tool results          | Redis (`RedisCacheStore`)                      | Per revision ID only   |
-| Control-plane key-value data | `PostgresStorageDriver` (`chainmcp_kv`)        | Yes                    |
-| Result-handle payloads       | `PostgresStorageDriver` (`chainmcp_blobs`)     | Yes                    |
-| Telemetry ring buffer        | `PostgresStorageDriver` (`chainmcp_telemetry`) | Yes                    |
-| Contract revisions           | Process memory (per replica)                   | No                     |
-| In-flight MCP sessions       | Process memory (per replica)                   | No                     |
+| State                        | Backend                                        | Shared across replicas              |
+| ---------------------------- | ---------------------------------------------- | ----------------------------------- |
+| Tenant/principal/tool quotas | Redis (`DistributedRateLimiter`, atomic Lua)   | Yes                                 |
+| Concurrency permits          | Redis (`DistributedRateLimiter`)               | Yes                                 |
+| Cached tool results          | Redis (`RedisCacheStore`)                      | With content-addressed revision IDs |
+| Control-plane key-value data | `PostgresStorageDriver` (`chainmcp_kv`)        | Yes                                 |
+| Result-handle payloads       | `PostgresStorageDriver` (`chainmcp_blobs`)     | Yes                                 |
+| Telemetry ring buffer        | `PostgresStorageDriver` (`chainmcp_telemetry`) | Yes                                 |
+| Contract revisions           | Process memory (per replica)                   | No                                  |
+| In-flight MCP sessions       | Process memory (per replica)                   | No                                  |
 
-The cache column is the important caveat: cache keys include the tool's
-`contractRevision`. The gateway stamps a new revision ID per process
+The cache row is the important caveat: cache keys include the tool's
+`contractRevision`. By default the gateway stamps a revision ID per process
 (timestamp + per-registry counter), so two replicas that independently publish
 the same contract produce different revision IDs and do not reuse each other's
-cache entries. Redis still provides a shared, bounded store (and survives a
-replica restart within the TTL), but cross-replica cache reuse requires replicas
-to agree on revision identity, which this release does not provide.
+cache entries.
+
+Every replica of a multi-replica deployment should therefore set
+`revisionIds: "content"` in `gateway.config.yaml` (or pass
+`revisionIds: "content"` to `new DynamicGateway()`):
+
+```yaml
+revisionIds: content
+contracts:
+  - name: petstore
+    tenantId: tenant-1
+    spec: ./petstore.yaml
+    destination:
+      baseUrl: https://api.petstore.com
+      allowedHosts: [api.petstore.com]
+```
+
+With content addressing, the revision ID is a digest of the contract content
+and policy, so independently bootstrapped replicas that publish identical
+content derive the same ID and share revision-partitioned cache entries.
+Republishing unchanged content is idempotent: it reuses the existing revision,
+its original `createdAt`/metadata, and one history entry. The registry itself
+is still process-local; nothing is replicated between replicas. See ADR 0035.
+
+Cache reuse assumes identical content means identical behavior. Manually
+supplied tools with the same name, description, and input schema but different
+handler code derive the same revision ID, so publish the same contract everywhere
+you enable content addressing.
 
 ## Validated load test
 
@@ -77,13 +104,21 @@ What it asserts:
    replicas, admit exactly the 12-call Redis quota and deny the rest. No replica
    executes more than the shared budget.
 3. **Redis cache:** a repeated cacheable call on a replica is served from Redis
-   (`miss` then `hit`) without re-executing the tool.
+   (`miss` then `hit`) without re-executing the tool, and a second replica with
+   the shared content-addressed revision ID serves the first replica's entry
+   (`hit`) without executing it.
 4. **PostgreSQL persistence:** a key-value record and a result-handle blob
    written through one replica are read through another; every replica's
    buffered telemetry lands in the shared ring buffer under the same run ID.
 5. **Replica loss:** after one replica's clients, HTTP server, gateway, pool, and
    Redis client are closed, the surviving replicas keep serving calls and can
    still read the payload the lost replica wrote.
+
+The suite uses `revisionIds: "content"` on every replica, so assertions 3 and 5
+cover the shared revision identity rather than only same-replica cache hits.
+
+Validation on 2026-12-08 with content-addressed revision IDs confirmed the
+cross-replica cache hit in addition to the baseline below.
 
 Local validation on 2026-12-07 (Node.js 22, `postgres:16-alpine`,
 `redis:7-alpine`, one developer machine): 1,200 calls across three replicas,
@@ -171,12 +206,20 @@ the default test run stay hermetic.
    replica, not a coordinated rollout; a client may see `tools/list_changed`
    during each step.
 
+When `revisionIds: "content"` is enabled, roll every replica to the same
+contract content. A mixed fleet (old and new content) publishes two different
+revision IDs and simply does not share cache entries between them, which is safe
+but loses the reuse until the rollout completes. Switching strategies changes
+every revision ID once, so existing cache entries become unreachable and expire
+by TTL.
+
 ## Known gaps
 
-- **No shared contract registry.** Revisions are in memory per replica and
-  revision IDs are per process, so replicas do not share revisions or cache
-  entries. A shared control plane (or persisted revision registry) is not
-  implemented; see `docs/limitations.md`.
+- **No shared contract registry.** Revisions are in memory per replica. Content
+  addressing (`revisionIds: "content"`, ADR 0035) makes independently
+  bootstrapped replicas agree on revision IDs, so they can reuse cached
+  results, but the revisions themselves are not replicated. A persisted
+  revision registry is not implemented; see `docs/limitations.md`.
 - **No automatic failover or leader election.** The load balancer and
   orchestrator own replica replacement.
 - **No migration runner.** DDL is idempotent but unversioned.

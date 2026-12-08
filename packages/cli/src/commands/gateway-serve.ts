@@ -207,6 +207,7 @@ export async function gatewayServeCommand(
     ...(logger !== undefined ? { logger } : {}),
     ...(metrics !== undefined ? { metrics } : {}),
     ...(tracer !== undefined ? { tracer } : {}),
+    revisionIds: config.revisionIds,
     defaultTimeoutMs: config.server.requestTimeoutMs,
   });
 

@@ -399,4 +399,39 @@ describe("DynamicGateway", () => {
     await gateway.disableContract("t1", "c1");
     expect(changeCount).toBe(4);
   });
+
+  it("converges replicas on shared revision IDs with content addressing", async () => {
+    const tool: ToolDefinition = {
+      name: "sharedTool",
+      description: "shared tool",
+      inputSchema: { type: "object" },
+      ownerTenantId: "t1",
+      operation: {},
+      execute: async () => ({ ok: true }),
+    };
+
+    const publish = (gateway: DynamicGateway) =>
+      gateway.publishContract({
+        tenantId: "t1",
+        contractName: "c1",
+        tools: [tool],
+        destinationPolicy: {
+          baseUrl: "https://api.example.com",
+          allowedHosts: ["api.example.com"],
+        },
+      });
+
+    const replicaA = new DynamicGateway({ revisionIds: "content" });
+    const replicaB = new DynamicGateway({ revisionIds: "content" });
+
+    const first = await publish(replicaA);
+    const second = await publish(replicaB);
+    expect(second.revisionId).toBe(first.revisionId);
+
+    // Republishing unchanged content activates the same revision and keeps a
+    // single history entry instead of growing the registry per boot.
+    const again = await publish(replicaA);
+    expect(again.revisionId).toBe(first.revisionId);
+    expect(replicaA.getRegistry().listRevisions("t1", "c1")).toHaveLength(1);
+  });
 });

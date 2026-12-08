@@ -16,6 +16,19 @@ import type { UpstreamCredentialProvider } from "@chainmcp/auth";
 export type ContractRevisionStatus =
   "candidate" | "active" | "disabled" | "superseded" | "rolled_back";
 
+/**
+ * How contract revision IDs are derived.
+ *
+ * - `process`: timestamp plus a per-registry counter. Two replicas that publish
+ *   the same contract independently get different IDs, so they cannot share
+ *   revision-partitioned caches.
+ * - `content`: a digest of the revision's content and policy. Two replicas that
+ *   publish the same contract independently get the same ID and can share
+ *   revision-partitioned caches. Republishing unchanged content returns the
+ *   existing revision instead of recording a duplicate.
+ */
+export type RevisionIdStrategy = "process" | "content";
+
 export interface ContractDestinationPolicy {
   readonly baseUrl: string;
   readonly allowedHosts: readonly string[];
@@ -146,6 +159,12 @@ export interface DynamicGatewayOptions {
   readonly onToolsChanged?: (() => void | Promise<void>) | undefined;
   readonly now?: (() => number) | undefined;
   readonly monotonicNow?: (() => number) | undefined;
+  /**
+   * Revision ID derivation. Defaults to `process`. Set to `content` on every
+   * replica of a multi-replica deployment so replicas converge on shared
+   * revision IDs and reuse each other's revision-partitioned cache entries.
+   */
+  readonly revisionIds?: RevisionIdStrategy | undefined;
 }
 
 export type GatewayErrorCode =
