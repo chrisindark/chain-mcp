@@ -219,11 +219,20 @@
       "testNeedle": "derives the same revision ID for identical content in separate registries"
     },
     {
+      "id": "postgres-schema-migrations",
+      "doc": "docs/high-availability.md",
+      "claim": "The schema is versioned.",
+      "source": "packages/storage/src/migrations.ts",
+      "export": "runPostgresMigrations",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgreSQL schema migrations (integration)"
+    },
+    {
       "id": "no-metadata-store",
       "doc": "README.md",
-      "claim": "there is still no separate database metadata store or migration runner",
+      "claim": "there is still no separate database metadata store",
       "test": "docs/limitations.md",
-      "testNeedle": "migration runner, and has no connection failover",
+      "testNeedle": "SQLite still uses idempotent, unversioned DDL",
       "docOnly": true
     }
   ]

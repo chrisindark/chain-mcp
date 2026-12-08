@@ -202,3 +202,39 @@ The output conforms to `schemaVersion: 1`:
   "nonBreaking": []
 }
 ```
+
+---
+
+## 6. PostgreSQL Schema Migrations
+
+The PostgreSQL storage driver (`storage.driver: postgres`) applies an append-only
+migration ledger (`chainmcp_schema_migrations`) on `init()` (ADR 0036). Each
+migration runs in one transaction with its ledger row, a database-wide advisory
+lock serializes replicas that start together, and applied migrations are
+verified by SHA-256 checksum on every start.
+
+### Upgrading
+
+- Migrations run automatically; no extra step is required for a normal deploy.
+- To apply them from a release job or init container instead, call
+  `runPostgresMigrations(pool)` from `@chainmcp/storage` with a `pg` pool. It
+  returns the versions applied (`[]` when none were pending).
+- Existing databases adopt the ledger in place: migration 1 is the original
+  idempotent schema, so tables and rows are untouched.
+- Keep migrations backward compatible with replicas still on the previous
+  release: add nullable columns or indexes first, backfill, and tighten later.
+
+### Failure and rollback
+
+| Error code                             | Meaning                                                | Action                                                                                       |
+| -------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `POSTGRES_MIGRATION_FAILED`            | A migration's SQL failed and rolled back.              | Fix the migration (as a new version) or restore the backup.                                  |
+| `POSTGRES_MIGRATION_CHECKSUM_MISMATCH` | An applied migration was edited.                       | Never edit applied migrations; append a new version. Restore the original SQL or the backup. |
+| `POSTGRES_MIGRATION_UNKNOWN_VERSION`   | The database was migrated by a newer release.          | Deploy the matching application version.                                                     |
+| `POSTGRES_MIGRATION_OUT_OF_ORDER`      | The ledger has a gap.                                  | Restore the database from a consistent backup.                                               |
+| `POSTGRES_MIGRATION_LOCK_TIMEOUT`      | Another process held the advisory lock for 30 seconds. | Check for a stuck startup or long-running migration, then retry.                             |
+
+The runner is forward-only. There are no down migrations: restore a backup or
+ship a forward fix that is compatible with the release being restored. The
+SQLite driver remains idempotent and unversioned; a SQLite file has no shared
+fleet to coordinate.

@@ -84,5 +84,6 @@ component.
 - A rollout that switches strategies changes every revision ID once, which
   invalidates existing cache entries by construction (TTL-bounded) and emits
   `tools/list_changed` per replica. This is recorded in the runbook.
-- Cross-replica revision propagation, automatic failover, session migration, and
-  a schema migration runner remain out of scope and stay listed as known gaps.
+- Cross-replica revision propagation, automatic failover, and session migration
+  remain out of scope and stay listed as known gaps. A schema migration runner
+  was out of scope for this change and is implemented separately in ADR 0036.

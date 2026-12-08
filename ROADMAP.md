@@ -672,8 +672,23 @@ replica with `revisionIds: "content"` and asserts that a second replica serves
 the first replica's cached value with a `hit` and without executing the tool;
 two local runs passed on 2026-12-08 against `postgres:16-alpine` and
 `redis:7-alpine`. The registry itself remains process-local: revisions are not
-replicated, and a persisted registry, automatic failover, session migration,
-and a schema migration runner are still open in `docs/limitations.md`.
+replicated, and a persisted registry, automatic failover, and session migration
+are still open in `docs/limitations.md`.
+
+**Status (2026-12-08, versioned PostgreSQL migrations):** the schema gap is
+closed for PostgreSQL. `PostgresStorageDriver.init()` now runs an append-only
+migration ledger (`chainmcp_schema_migrations`) instead of unversioned DDL
+(ADR 0036). A database-wide advisory lock with a bounded 30-second wait
+serializes replicas that start together, each migration commits atomically with
+its ledger row, and SHA-256 checksums turn edited migrations, unknown versions,
+and ledger gaps into stable startup errors. Migration 1 is the previous
+idempotent baseline, so existing databases adopt the ledger in place. The
+runner is forward-only (no down migrations) and exported as
+`runPostgresMigrations(pool)` for release jobs; SQLite remains unversioned.
+Integration coverage in `packages/storage/tests/postgres.integration.test.ts`
+applies the baseline to a fresh schema, proves repeat and concurrent runs apply
+once, and asserts the three drift refusals. `docs/high-availability.md` now
+documents the migration runbook.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 

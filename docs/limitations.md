@@ -243,12 +243,19 @@ exact` with a module or registered factory; no model-specific tokenizer is
   `docs/supported-versions.md`.
 - **Linux and macOS are the supported operating systems.** Windows is neither
   tested nor listed as supported.
-- **PostgreSQL storage is opt-in and unversioned.** `PostgresStorageDriver`
-  shipped in ADR 0034 with the same three tables as SQLite, but it requires the
-  optional `pg` peer dependency, creates its schema with idempotent DDL and no
-  migration runner, and has no connection failover or read/write splitting.
-  Pool size is per process, so `replicas × maxPoolSize` must fit the server's
-  `max_connections`. The multi-replica data plane is load-tested in
+- **PostgreSQL schema changes are versioned but not reversible.**
+  `PostgresStorageDriver` requires the optional `pg` peer dependency and, on
+  `init()`, applies an append-only migration ledger
+  (`chainmcp_schema_migrations`) under a PostgreSQL advisory lock, with SHA-256
+  checksums and one transaction per migration (ADR 0036). Applied migrations
+  are immutable: editing one, a gap in the ledger, or a version from a newer
+  release fails startup with a stable error code. There are no down migrations
+  and no standalone `chainmcp` migration command; call
+  `runPostgresMigrations(pool)` from a release job or init container for that.
+  The driver has no connection failover or read/write splitting, and pool size
+  is per process, so `replicas × maxPoolSize` must fit the server's
+  `max_connections`. SQLite still uses idempotent, unversioned DDL. The
+  multi-replica data plane is load-tested in
   `packages/gateway/tests/ha.integration.test.ts` (see
   `docs/high-availability.md`); automatic failover, leader election, and
   session migration are not implemented.

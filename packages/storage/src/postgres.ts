@@ -10,6 +10,7 @@ import type {
   TelemetryRingBufferOptions,
 } from "./types.js";
 import { StorageError, StoragePayloadTooLargeError } from "./types.js";
+import { runPostgresMigrations } from "./migrations.js";
 
 const DEFAULT_MAX_BLOB_BYTES = 10 * 1024 * 1024; // 10 MiB
 const DEFAULT_MAX_TELEMETRY_ENTRIES = 10_000;
@@ -69,51 +70,6 @@ export interface PostgresStorageDriverOptions {
   /** Enable TLS. Certificate verification follows node-postgres defaults. */
   ssl?: boolean | undefined;
 }
-
-const SCHEMA_SQL = `
-  CREATE TABLE IF NOT EXISTS chainmcp_kv (
-    namespace text NOT NULL,
-    tenant_id text NOT NULL DEFAULT '',
-    key text NOT NULL,
-    value text NOT NULL,
-    created_at bigint NOT NULL,
-    expires_at bigint,
-    PRIMARY KEY (namespace, tenant_id, key)
-  );
-  CREATE INDEX IF NOT EXISTS chainmcp_kv_expires_at_idx
-    ON chainmcp_kv (expires_at) WHERE expires_at IS NOT NULL;
-
-  CREATE TABLE IF NOT EXISTS chainmcp_blobs (
-    namespace text NOT NULL,
-    handle text NOT NULL,
-    tenant_id text NOT NULL DEFAULT '',
-    principal_id text,
-    data text NOT NULL,
-    byte_size integer NOT NULL,
-    created_at bigint NOT NULL,
-    expires_at bigint,
-    PRIMARY KEY (namespace, tenant_id, handle)
-  );
-  CREATE INDEX IF NOT EXISTS chainmcp_blobs_expires_at_idx
-    ON chainmcp_blobs (expires_at) WHERE expires_at IS NOT NULL;
-
-  CREATE TABLE IF NOT EXISTS chainmcp_telemetry (
-    id text PRIMARY KEY,
-    timestamp bigint NOT NULL,
-    tenant_id text,
-    tool_name text,
-    duration_ms double precision,
-    is_error boolean NOT NULL DEFAULT false,
-    error_code text,
-    cached boolean NOT NULL DEFAULT false,
-    token_count integer,
-    metadata text
-  );
-  CREATE INDEX IF NOT EXISTS chainmcp_telemetry_timestamp_idx
-    ON chainmcp_telemetry (timestamp DESC);
-  CREATE INDEX IF NOT EXISTS chainmcp_telemetry_tenant_timestamp_idx
-    ON chainmcp_telemetry (tenant_id, timestamp DESC);
-`;
 
 function escapeLikePattern(prefix: string): string {
   return prefix.replace(/[\\%_]/g, (match) => `\\${match}`);
@@ -581,7 +537,7 @@ export class PostgresStorageDriver implements StorageDriver {
         connectionTimeoutMillis: this.connectionTimeoutMs,
         ssl: this.ssl,
       });
-      await this.pool.query(SCHEMA_SQL);
+      await runPostgresMigrations(this.pool);
       this.isConnected = true;
     } catch (error) {
       // Never include the connection string (it may carry a password) in the
@@ -594,6 +550,11 @@ export class PostgresStorageDriver implements StorageDriver {
           // Already broken; the original failure is what matters.
         }
         this.pool = undefined;
+      }
+      // Migration failures carry a specific, actionable code; do not bury it
+      // inside a generic init failure.
+      if (error instanceof StorageError) {
+        throw error;
       }
       throw new StorageError(
         "POSTGRES_INIT_FAILED",

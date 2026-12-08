@@ -191,13 +191,40 @@ the default test run stay hermetic.
   telemetry write surface the storage error (telemetry is best-effort and does
   not change tool results). Health and readiness checks should mark the replica
   not ready.
-- The schema is created with idempotent `CREATE TABLE IF NOT EXISTS` statements.
-  There is no migration runner yet: rolling out a schema change requires a
-  versioned migration step before the release.
+- The schema is versioned. `init()` applies pending migrations from the
+  append-only ledger in `chainmcp_schema_migrations`, holding a PostgreSQL
+  advisory lock so replicas that start together serialize. Each migration and
+  its ledger row commit atomically, and applied checksums are verified on every
+  start (ADR 0036). Existing databases adopt the baseline in place. Failures
+  carry a stable code (`POSTGRES_MIGRATION_CHECKSUM_MISMATCH`,
+  `POSTGRES_MIGRATION_UNKNOWN_VERSION`, `POSTGRES_MIGRATION_OUT_OF_ORDER`,
+  `POSTGRES_MIGRATION_FAILED`, `POSTGRES_MIGRATION_LOCK_TIMEOUT`) and mark the
+  replica not ready.
+
+### Schema migrations
+
+Migrations run automatically on `init()`, so in the normal case no extra step is
+needed. To run them separately, point a release job or init container at
+`runPostgresMigrations(pool)`; the same advisory lock and ledger apply.
+
+Rules for a zero-downtime change:
+
+1. Back up the database before releasing a migration.
+2. Ship a migration that is backward compatible with the replicas still running
+   the previous release (add nullable columns, add indexes, backfill, then
+   tighten in a later release).
+3. Never edit an applied migration. The runner hashes `version\nname\nsql`; an
+   edit fails startup instead of being re-applied. Append a new version instead.
+4. There are no down migrations. Roll back by restoring the backup or shipping a
+   forward fix; see `docs/migration-and-rollback.md`.
+
+Replicas starting together serialize on one advisory lock; the first applies
+pending versions, the rest wait (up to 30 seconds) and then re-read the ledger.
 
 ### Rolling deploys
 
-1. Publish the new contract revision to every replica (same definitions).
+1. Apply pending schema migrations, then publish the new contract revision to
+   every replica (same definitions).
 2. Drain a replica: remove it from the load balancer, wait for in-flight calls,
    then send `SIGTERM`.
 3. Replace it, let it publish its revisions and pass `/readyz`, then return it
@@ -222,7 +249,9 @@ by TTL.
   revision registry is not implemented; see `docs/limitations.md`.
 - **No automatic failover or leader election.** The load balancer and
   orchestrator own replica replacement.
-- **No migration runner.** DDL is idempotent but unversioned.
+- **No down migrations or standalone migration command.** The PostgreSQL
+  ledger is forward-only; rollback means restoring a backup or shipping a
+  forward fix. SQLite remains unversioned. See ADR 0036.
 - **No read/write splitting, connection retry, or cross-region topology.** The
   driver is a single-region pool per process.
 - **Telemetry is best-effort.** A process that dies between metric emission and

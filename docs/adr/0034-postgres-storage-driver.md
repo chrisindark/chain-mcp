@@ -141,4 +141,6 @@ failure naming the variable, never the value.
   load test of multiple gateway replicas against Postgres and Redis. This ADR
   makes that test possible; it does not perform it.
 - A migration runner becomes necessary before the first schema change after
-  this release.
+  this release. **Update (2026-12-08):** implemented in ADR 0036; the
+  unversioned-DDL consequences above describe the state at the time of this
+  decision.

@@ -67,5 +67,11 @@ await storage.init();
 The driver stores epoch milliseconds as `bigint` and JSON documents as `text`,
 so handles round-trip byte-for-byte and timestamps keep the interface's numeric
 contract. It creates `chainmcp_kv`, `chainmcp_blobs`, and `chainmcp_telemetry`
-with `CREATE TABLE IF NOT EXISTS`; there is no migration runner yet. See
-ADR 0034 for the decision and `docs/limitations.md` for the operational bounds.
+through a versioned, append-only migration ledger
+(`chainmcp_schema_migrations`). `init()` applies pending migrations under a
+PostgreSQL advisory lock, commits each migration with its ledger row, and
+verifies SHA-256 checksums on every start; existing databases adopt the
+baseline in place. Applied migrations are immutable and there are no down
+migrations. To apply migrations from a release job or init container, call
+`runPostgresMigrations(pool)`. See ADR 0034 and ADR 0036, and
+`docs/limitations.md` for the operational bounds.

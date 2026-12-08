@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   createPostgresStorageDriver,
+  runPostgresMigrations,
   StorageError,
   StoragePayloadTooLargeError,
 } from "../src/index.js";
@@ -50,6 +51,13 @@ describePostgres("PostgresStorageDriver (integration)", () => {
     expect(storage.id).toBe("postgres");
     expect(storage.isConnected).toBe(true);
     expect(await storage.ping()).toBe(true);
+
+    // init() runs the versioned runner; adopting a database created before the
+    // ledger existed records the baseline migration without recreating tables.
+    const ledger = await observer.query<{ version: number }>(
+      "SELECT version FROM chainmcp_schema_migrations ORDER BY version",
+    );
+    expect(ledger.rows.map((row) => row.version)).toEqual([1]);
 
     const uninit = createPostgresStorageDriver({ url });
     expect(() => uninit.getKeyValueStore("x")).toThrow(
@@ -389,5 +397,175 @@ describePostgres("PostgresStorageDriver (integration)", () => {
       .getBlobPayloadStore(kvNamespace)
       .get("rhv1.persistent", { tenantId: "tenant-x" });
     expect(blob?.data).toBe("payload-data");
+  });
+});
+
+describePostgres("PostgreSQL schema migrations (integration)", () => {
+  const url = postgresUrl as string;
+  const runId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let admin: Pool;
+  const schemaPools: Pool[] = [];
+  const schemas: string[] = [];
+  let schemaCounter = 0;
+
+  beforeAll(async () => {
+    admin = new Pool({ connectionString: url, max: 2 });
+  });
+
+  afterAll(async () => {
+    for (const pool of schemaPools) {
+      await pool.end();
+    }
+    for (const schema of schemas) {
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+    await admin.end();
+  });
+
+  // Each test gets an empty schema on a connection whose search_path points at
+  // it, so migrations run against a genuinely fresh namespace without requiring
+  // CREATEDB privileges or touching the shared application tables.
+  async function createSchema(): Promise<string> {
+    schemaCounter += 1;
+    const schema = `chainmcp_mig_${runId}_${schemaCounter}`;
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    schemas.push(schema);
+    return schema;
+  }
+
+  function createPool(schema: string): Pool {
+    const pool = new Pool({
+      connectionString: url,
+      max: 2,
+      options: `-c search_path=${schema}`,
+    });
+    schemaPools.push(pool);
+    return pool;
+  }
+
+  async function createSchemaPool(): Promise<Pool> {
+    return createPool(await createSchema());
+  }
+
+  it("applies the baseline migration once and verifies the ledger on repeat runs", async () => {
+    const pool = await createSchemaPool();
+
+    expect(await runPostgresMigrations(pool)).toEqual([1]);
+    // Idempotent: a second start applies nothing and does not duplicate rows.
+    expect(await runPostgresMigrations(pool)).toEqual([]);
+
+    const ledger = await pool.query<{
+      version: number;
+      name: string;
+      checksum: string;
+      applied_at: string;
+    }>(
+      "SELECT version, name, checksum, applied_at FROM chainmcp_schema_migrations ORDER BY version",
+    );
+    expect(ledger.rows).toHaveLength(1);
+    expect(ledger.rows[0]).toMatchObject({
+      version: 1,
+      name: "initial-schema",
+    });
+    expect(ledger.rows[0]!.checksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(Number(ledger.rows[0]!.applied_at)).toBeGreaterThan(0);
+
+    const tables = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = current_schema() ORDER BY table_name`,
+    );
+    expect(tables.rows.map((row) => row.table_name)).toEqual([
+      "chainmcp_blobs",
+      "chainmcp_kv",
+      "chainmcp_schema_migrations",
+      "chainmcp_telemetry",
+    ]);
+  });
+
+  it("adopts a pre-runner database in place without touching existing data", async () => {
+    const pool = await createSchemaPool();
+    // The exact table a release before the runner would have created.
+    await pool.query(`
+      CREATE TABLE chainmcp_kv (
+        namespace text NOT NULL,
+        tenant_id text NOT NULL DEFAULT '',
+        key text NOT NULL,
+        value text NOT NULL,
+        created_at bigint NOT NULL,
+        expires_at bigint,
+        PRIMARY KEY (namespace, tenant_id, key)
+      )
+    `);
+    await pool.query(
+      `INSERT INTO chainmcp_kv (namespace, tenant_id, key, value, created_at, expires_at)
+       VALUES ('legacy', 'tenant-a', 'kept', '"survives"', 1, NULL)`,
+    );
+
+    expect(await runPostgresMigrations(pool)).toEqual([1]);
+
+    const kept = await pool.query<{ value: string }>(
+      "SELECT value FROM chainmcp_kv WHERE namespace = 'legacy' AND key = 'kept'",
+    );
+    expect(kept.rows[0]!.value).toBe('"survives"');
+    const ledger = await pool.query<{ version: number }>(
+      "SELECT version FROM chainmcp_schema_migrations",
+    );
+    expect(ledger.rows.map((row) => row.version)).toEqual([1]);
+  });
+
+  it("serializes concurrent replicas through the advisory lock", async () => {
+    const schema = await createSchema();
+    const first = createPool(schema);
+    const second = createPool(schema);
+
+    const [firstApplied, secondApplied] = await Promise.all([
+      runPostgresMigrations(first),
+      runPostgresMigrations(second),
+    ]);
+
+    // Exactly one process applies the migration; the other waits, then sees it.
+    expect([...firstApplied, ...secondApplied]).toEqual([1]);
+    const ledger = await first.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM chainmcp_schema_migrations",
+    );
+    expect(ledger.rows[0]!.count).toBe("1");
+  });
+
+  it("refuses to run when an applied migration was edited", async () => {
+    const pool = await createSchemaPool();
+    await runPostgresMigrations(pool);
+    await pool.query(
+      "UPDATE chainmcp_schema_migrations SET checksum = 'tampered' WHERE version = 1",
+    );
+
+    await expect(runPostgresMigrations(pool)).rejects.toMatchObject({
+      code: "POSTGRES_MIGRATION_CHECKSUM_MISMATCH",
+    });
+  });
+
+  it("refuses a ledger from a newer release and a gap in the recorded versions", async () => {
+    const pool = await createSchemaPool();
+    await runPostgresMigrations(pool);
+
+    // Unknown but contiguous: the running release does not know this version.
+    await pool.query(
+      `INSERT INTO chainmcp_schema_migrations (version, name, checksum, applied_at)
+       VALUES (2, 'from-the-future', 'unknown', 0)`,
+    );
+    await expect(runPostgresMigrations(pool)).rejects.toMatchObject({
+      code: "POSTGRES_MIGRATION_UNKNOWN_VERSION",
+    });
+    await pool.query(
+      "DELETE FROM chainmcp_schema_migrations WHERE version = 2",
+    );
+
+    // Contiguity is required even when the versions themselves are known.
+    await pool.query(
+      `INSERT INTO chainmcp_schema_migrations (version, name, checksum, applied_at)
+       VALUES (3, 'gap', 'unknown', 0)`,
+    );
+    await expect(runPostgresMigrations(pool)).rejects.toMatchObject({
+      code: "POSTGRES_MIGRATION_OUT_OF_ORDER",
+    });
   });
 });

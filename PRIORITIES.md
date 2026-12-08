@@ -895,7 +895,7 @@ Do not start these without a new decision and an ADR.
 
 - **npm publishing, provenance, and registry smoke tests.** Complete (published at 0.3.0 with signed provenance across all 15 packages).
 - **Hosted SaaS control plane, usage metering, audit UI.** Out of scope per `AGENTS.md`.
-- **PostgreSQL operations beyond the driver.** `PostgresStorageDriver` ships per ADR 0034, and the Milestone 15 multi-replica data-plane load test now runs in CI (`docs/high-availability.md`). Cross-replica cache reuse is available through content-addressed revision IDs (`revisionIds: "content"`, ADR 0035), but the registry is still process-local. Operating a highly available Postgres cluster (automatic failover, persisted revision registry, schema migrations, cross-region topology) remains deferred.
+- **PostgreSQL operations beyond the driver.** `PostgresStorageDriver` ships per ADR 0034, and the Milestone 15 multi-replica data-plane load test now runs in CI (`docs/high-availability.md`). Cross-replica cache reuse is available through content-addressed revision IDs (`revisionIds: "content"`, ADR 0035), but the registry is still process-local. PostgreSQL schema changes are versioned through a forward-only startup migration runner (ADR 0036); SQLite remains unversioned. Operating a highly available Postgres cluster (automatic failover, persisted revision registry, cross-region topology) remains deferred.
 - **OAuth authorization-code and refresh-token flows, token introspection, OIDC discovery, cross-process revocation.** Client-credentials only.
 - **Approval gates / human-in-the-loop for sensitive tools.**
 - **Binary/media streaming and non-JSON payloads.**

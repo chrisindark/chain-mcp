@@ -132,7 +132,7 @@ the tool inventory. The full literal sequence above is executed end to end by
 - The OpenTelemetry API for metrics and tracing (deployments bring their own
   exporter and SDK; no exporter or Prometheus endpoint is bundled)
 
-These are initial architectural choices and may change through documented architecture decision records. A PostgreSQL storage driver ships as an optional peer dependency (`pg`) for multi-replica deployments; there is still no separate database metadata store or migration runner. See `docs/limitations.md`.
+These are initial architectural choices and may change through documented architecture decision records. A PostgreSQL storage driver ships as an optional peer dependency (`pg`) for multi-replica deployments and applies versioned schema migrations on startup (ADR 0036); there is still no separate database metadata store. See `docs/limitations.md`.
 
 ## Repository documentation
 
