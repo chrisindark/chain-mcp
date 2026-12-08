@@ -420,6 +420,14 @@ in `DEVELOPMENT.md` and `CHANGELOG.md`. Additive/internal; `pnpm check` is
 unchanged. The "no coverage tooling" claim is now stale and was corrected:
 coverage tooling already existed locally, but was not gated.
 
+**Follow-up (2026-12-08):** the gate had gone red without `pnpm check`
+noticing, because `pnpm check` does not run coverage. `@chainmcp/analytics`
+measured 85.46% lines/statements (floor 87%) and `@chainmcp/cli` 87.5%
+functions (floor 88%). Targeted tests for the analytics sinks and OTLP span
+derivation plus caller-abort in the CLI spec loader bring them to 91.3% and
+88.5% respectively, and the full gate now passes when PostgreSQL is supplied
+for `@chainmcp/storage`, as the CI job does. Test-only; no behavior change.
+
 ### P1-5 — Add a readiness probe
 
 **Status: done (2026-11-05).** `serveHttp` accepts

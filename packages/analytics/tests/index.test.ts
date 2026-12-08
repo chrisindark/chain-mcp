@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { SpanStatusCode, type Span, type Tracer } from "@opentelemetry/api";
-import type { RuntimeEvent, ToolContext } from "@chainmcp/core";
+import type { LogRecord, RuntimeEvent, ToolContext } from "@chainmcp/core";
 import {
   redactString,
   redactValue,
@@ -137,6 +137,87 @@ describe("Analytics & Logging", () => {
       });
     });
 
+    it("MemorySink clear empties the buffer and find filters records", () => {
+      const sink = new MemorySink({ maxRecords: 0 });
+      expect(sink.maxRecords).toBe(1);
+
+      sink.emit({ level: "info", message: "one", timestamp: 1 });
+      sink.emit({ level: "error", message: "two", timestamp: 2 });
+
+      expect(sink.find((record) => record.level === "error")).toHaveLength(1);
+      expect(sink.find((record) => record.level === "debug")).toEqual([]);
+
+      sink.clear();
+      expect(sink.getRecords()).toEqual([]);
+    });
+
+    it("ConsoleSink pretty format includes timestamp, category, and context", () => {
+      const stdout = vi.fn();
+      const stderr = vi.fn();
+      const sink = new ConsoleSink({ stdout, stderr, format: "pretty" });
+
+      sink.emit({
+        level: "info",
+        message: "hello",
+        timestamp: 0,
+        category: "audit",
+        context: { requestId: "r1" },
+      });
+
+      expect(stdout).toHaveBeenCalledOnce();
+      const line = stdout.mock.calls[0]![0] as string;
+      expect(line).toContain("[1970-01-01T00:00:00.000Z] INFO [AUDIT]: hello");
+      expect(line).toContain('{"requestId":"r1"}');
+
+      sink.emit({ level: "warn", message: "careful", timestamp: 0 });
+      expect(stderr).toHaveBeenCalledOnce();
+      expect(stderr.mock.calls[0]![0]).toContain("WARN: careful");
+    });
+
+    it("ConsoleSink defaults write to process stdout and stderr", () => {
+      const out = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation(() => true);
+      const err = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation(() => true);
+
+      try {
+        const sink = new ConsoleSink();
+        sink.emit({ level: "info", message: "out", timestamp: 0 });
+        sink.emit({ level: "error", message: "err", timestamp: 0 });
+
+        expect(out).toHaveBeenCalledWith(
+          '{"level":"info","message":"out","timestamp":0}\n',
+        );
+        expect(err).toHaveBeenCalledWith(
+          '{"level":"error","message":"err","timestamp":0}\n',
+        );
+      } finally {
+        out.mockRestore();
+        err.mockRestore();
+      }
+    });
+
+    it("ConsoleSink falls back to a minimal line when serialization fails", () => {
+      const stdout = vi.fn();
+      const sink = new ConsoleSink({ stdout });
+      const record: LogRecord = {
+        level: "info",
+        message: "cycle",
+        timestamp: 5,
+      };
+      (record as unknown as { self?: unknown }).self = record;
+
+      sink.emit(record);
+
+      expect(JSON.parse(stdout.mock.calls[0]![0] as string)).toEqual({
+        level: "info",
+        message: "cycle",
+        timestamp: 5,
+      });
+    });
+
     it("MultiSink broadcasts records and isolates errors", () => {
       const s1 = { emit: vi.fn() };
       const s2 = {
@@ -152,6 +233,20 @@ describe("Analytics & Logging", () => {
       expect(s1.emit).toHaveBeenCalledOnce();
       expect(s2.emit).toHaveBeenCalledOnce();
       expect(s3.emit).toHaveBeenCalledOnce();
+    });
+
+    it("MultiSink isolates asynchronous sink rejections", async () => {
+      const rejected = {
+        emit: vi.fn().mockRejectedValue(new Error("async failure")),
+      };
+      const ok = { emit: vi.fn() };
+      const multi = new MultiSink([rejected, ok]);
+
+      multi.emit({ level: "info", message: "test", timestamp: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(ok.emit).toHaveBeenCalledOnce();
     });
   });
 

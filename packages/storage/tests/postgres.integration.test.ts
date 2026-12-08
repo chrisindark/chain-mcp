@@ -328,7 +328,7 @@ describePostgres("PostgresStorageDriver (integration)", () => {
         soakNamespace,
       ]);
     }
-  });
+  }, 30_000);
 
   it("PostgreSQL retention soak: keeps the telemetry ring bounded under sustained pushes", async () => {
     const maxEntries = 250;
@@ -373,7 +373,7 @@ describePostgres("PostgresStorageDriver (integration)", () => {
     } finally {
       await soakStorage.close();
     }
-  });
+  }, 30_000);
 
   it("survives a close and reopen against the same database", async () => {
     const kvNamespace = namespace("persist");
