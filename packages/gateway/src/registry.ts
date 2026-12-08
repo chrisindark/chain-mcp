@@ -380,6 +380,27 @@ export class ContractRegistry {
     return results;
   }
 
+  /** Every tenant/contract pair this registry currently holds a revision for. */
+  listContracts(): ReadonlyArray<{
+    tenantId: string;
+    contractName: string;
+  }> {
+    const contracts = new Map<
+      string,
+      { tenantId: string; contractName: string }
+    >();
+    for (const revision of this.revisionsById.values()) {
+      const key = this.contractKey(revision.tenantId, revision.contractName);
+      if (!contracts.has(key)) {
+        contracts.set(key, {
+          tenantId: revision.tenantId,
+          contractName: revision.contractName,
+        });
+      }
+    }
+    return [...contracts.values()];
+  }
+
   listActiveRevisions(tenantId?: string): readonly ContractRevision[] {
     const results: ContractRevision[] = [];
     for (const activeId of this.activeByContract.values()) {

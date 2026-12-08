@@ -164,18 +164,23 @@ exact` with a module or registered factory; no model-specific tokenizer is
 
 ## Server and dynamic gateway
 
-- **Gateway contract revisions are in memory.** A restart drops published
-  revisions unless the deployment republishes them; there is no database-backed
-  contract registry. Revision IDs are generated per process by default
+- **Executable gateway revisions are process-local.** Every replica compiles
+  and registers its own tool handlers; a restart drops them unless the
+  deployment republishes. Revision IDs are generated per process by default
   (timestamp plus a per-registry counter), so independently bootstrapped
   replicas produce different IDs and do not reuse each other's Redis cache
   entries. `revisionIds: "content"` (ADR 0035) makes replicas that publish
-  identical content derive the same ID and reuse cached results, but it does
-  not replicate revisions. Cache reuse under content addressing assumes
-  identical content means identical behavior; manually supplied tools with the
-  same name, description, and schema but different handlers are
-  indistinguishable. Rate limits, key-value records, result-handle payloads,
-  and telemetry are shared regardless.
+  identical content derive the same ID and reuse cached results. The opt-in
+  `revisionRegistry` (ADR 0037) additionally persists revision records and
+  active pointers in the configured storage driver, so activation, rollback,
+  and disable converge across replicas; it never persists handlers, upstream
+  credentials, tool arguments, or results, so a replica that has not compiled
+  the shared revision reports it as `missing` and keeps its own content. Boot
+  publication reasserts the configured content over an earlier rollback. Cache
+  reuse under content addressing assumes identical content means identical
+  behavior; manually supplied tools with the same name, description, and schema
+  but different handlers are indistinguishable. Rate limits, key-value records,
+  result-handle payloads, and telemetry are shared regardless.
 - **Publishing replaces a contract's toolset** rather than merging sources.
 - **Multi-tenant mode requires resolvable tenant context.** Without an inbound
   verifier or an explicit tenant fallback the gateway refuses to start. JWT

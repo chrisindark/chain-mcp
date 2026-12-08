@@ -165,6 +165,18 @@ export interface DynamicGatewayOptions {
    * revision IDs and reuse each other's revision-partitioned cache entries.
    */
   readonly revisionIds?: RevisionIdStrategy | undefined;
+  /**
+   * Shared persistence for revision records and active pointers. Requires
+   * `revisionIds: "content"` so independent labels agree on revision IDs.
+   * When omitted, the registry is process-local.
+   */
+  readonly revisionStore?: RevisionStore | undefined;
+  /**
+   * Background reconciliation interval with the shared revision store, in
+   * milliseconds. `0` (the default) disables polling; call `syncRevisions()`
+   * manually instead. Only used when `revisionStore` is configured.
+   */
+  readonly revisionSyncIntervalMs?: number | undefined;
 }
 
 export type GatewayErrorCode =
@@ -175,7 +187,9 @@ export type GatewayErrorCode =
   | "COMPILATION_FAILED"
   | "POLICY_VIOLATION"
   | "DESTINATION_INVALID"
-  | "TENANT_MISMATCH";
+  | "TENANT_MISMATCH"
+  | "REVISION_STORE_INVALID"
+  | "REVISION_STORE_UNAVAILABLE";
 
 export class GatewayError extends Error {
   public readonly code: GatewayErrorCode;
@@ -191,4 +205,115 @@ export interface ToolSummary {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonSchema;
+}
+
+/**
+ * Serializable form of a contract revision, as recorded in a shared revision
+ * store. Tool handler functions and upstream `credentialProvider` instances are
+ * deliberately absent: they are process-local code/secret material and must
+ * never be persisted or replicated. Only discovery metadata and policy are
+ * stored, so replicas can agree on revision identity, history, and activation
+ * state.
+ */
+export interface StoredContractRevision {
+  readonly revisionId: string;
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly sourceHash: string;
+  readonly createdAt: number;
+  readonly status: ContractRevisionStatus;
+  readonly tools: readonly ToolSummary[];
+  readonly destinationPolicy: ContractDestinationPolicy;
+  readonly authConfig?:
+    { readonly requiredScopes?: readonly string[] | undefined } | undefined;
+  readonly limits?: ContractLimits | undefined;
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  /** Wall-clock time the shared registry accepted this record. */
+  readonly storedAt: number;
+}
+
+/** The revision a contract should serve, as recorded in a shared store. */
+export interface ActiveRevisionPointer {
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly revisionId: string;
+  readonly updatedAt: number;
+}
+
+/**
+ * Structural subset of `@chainmcp/storage`'s `KeyValueStore`. Declaring it
+ * locally keeps `@chainmcp/storage` an optional integration rather than a hard
+ * dependency of the gateway package.
+ */
+export interface RevisionKeyValueStore {
+  get(key: string, tenantId?: string): Promise<unknown | null>;
+  set(
+    key: string,
+    value: unknown,
+    options?: { readonly tenantId?: string | undefined },
+  ): Promise<void>;
+  list(options?: {
+    readonly tenantId?: string | undefined;
+    readonly prefix?: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<Array<{ key: string; value: unknown }>>;
+  delete(key: string, tenantId?: string): Promise<boolean>;
+}
+
+/**
+ * Persistence boundary for contract revisions shared by several gateway
+ * replicas. Implementations must store records as written and return `null`
+ * for missing keys.
+ */
+export interface RevisionStore {
+  /**
+   * Record a revision. `updateLifecycle` updates only the stored status of an
+   * existing identical revision; identity-bearing fields stay immutable.
+   */
+  putRevision(
+    revision: StoredContractRevision,
+    options?: { readonly updateLifecycle?: boolean | undefined },
+  ): Promise<void>;
+  getRevision(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+  ): Promise<StoredContractRevision | null>;
+  listRevisions(
+    tenantId: string,
+    contractName?: string,
+  ): Promise<readonly StoredContractRevision[]>;
+  getActive(
+    tenantId: string,
+    contractName: string,
+  ): Promise<ActiveRevisionPointer | null>;
+  setActive(pointer: ActiveRevisionPointer): Promise<void>;
+  clearActive(tenantId: string, contractName: string): Promise<void>;
+  /** Optional lifecycle hook invoked by `DynamicGateway.close()`. */
+  close?(): void | Promise<void>;
+}
+
+export interface RevisionSyncOutcome {
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly revisionId: string;
+}
+
+export interface RevisionSyncFailure {
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly revisionId?: string | undefined;
+  readonly message: string;
+}
+
+/** Result of reconciling local registry state with the shared revision store. */
+export interface RevisionSyncResult {
+  /** Shared revisions this replica activated because another replica had. */
+  readonly activated: readonly RevisionSyncOutcome[];
+  /** Contracts this replica deactivated because the shared store had none. */
+  readonly deactivated: readonly RevisionSyncOutcome[];
+  /** Active revisions the shared store knows but this replica never published. */
+  readonly missing: readonly RevisionSyncOutcome[];
+  /** Contracts that could not be reconciled, e.g. a tool-name collision. */
+  readonly errors: readonly RevisionSyncFailure[];
 }

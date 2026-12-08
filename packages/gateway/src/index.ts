@@ -12,7 +12,12 @@ export {
   type GatewayServerOptions,
 } from "./server.js";
 export {
+  KeyValueRevisionStore,
+  type KeyValueRevisionStoreOptions,
+} from "./revision-store.js";
+export {
   GatewayError,
+  type ActiveRevisionPointer,
   type ContractAuthConfig,
   type ContractDestinationPolicy,
   type ContractLimits,
@@ -28,6 +33,12 @@ export {
   type ProxyDestinationConfig,
   type ProxyTransportType,
   type RevisionIdStrategy,
+  type RevisionKeyValueStore,
+  type RevisionStore,
+  type RevisionSyncFailure,
+  type RevisionSyncOutcome,
+  type RevisionSyncResult,
+  type StoredContractRevision,
   type ToolSummary,
 } from "./types.js";
 export {

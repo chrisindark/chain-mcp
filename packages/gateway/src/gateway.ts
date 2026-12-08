@@ -23,6 +23,11 @@ import {
   type GatewayAuditEvent,
   type PublishContractOptions,
   type PublishProxyContractOptions,
+  type RevisionIdStrategy,
+  type RevisionStore,
+  type RevisionSyncOutcome,
+  type RevisionSyncResult,
+  type StoredContractRevision,
   type ToolSummary,
 } from "./types.js";
 import { McpProxyAdapter } from "./proxy.js";
@@ -48,18 +53,52 @@ export class DynamicGateway implements ToolRuntime {
   private readonly mutex = new AsyncMutex();
   private readonly toolChangeListeners = new Set<() => void | Promise<void>>();
   private readonly managedProxyAdapters = new Map<string, McpProxyAdapter>();
+  private readonly revisionIds: RevisionIdStrategy;
+  private readonly revisionStore: RevisionStore | undefined;
+  private revisionSyncTimer: ReturnType<typeof setInterval> | undefined;
   private activeRuntime: InMemoryToolRuntime;
 
   constructor(options: DynamicGatewayOptions = {}) {
     this.options = options;
+    this.revisionIds = options.revisionIds ?? "process";
     this.registry = new ContractRegistry(
       options.revisionIds !== undefined
         ? { revisionIds: options.revisionIds }
         : {},
     );
+    this.revisionStore = options.revisionStore;
     this.activeRuntime = this.buildEmptyRuntime();
     if (options.onToolsChanged) {
       this.toolChangeListeners.add(options.onToolsChanged);
+    }
+
+    if (this.revisionStore) {
+      // A shared store is only meaningful when every replica derives the same
+      // revision ID for the same content; process IDs are unique per boot.
+      if (this.revisionIds !== "content") {
+        throw new GatewayError(
+          "REVISION_STORE_INVALID",
+          'A shared revision store requires revisionIds: "content" so replicas derive the same revision IDs for identical content.',
+        );
+      }
+
+      const interval = options.revisionSyncIntervalMs ?? 0;
+      if (!Number.isFinite(interval) || interval < 0) {
+        throw new GatewayError(
+          "REVISION_STORE_INVALID",
+          "revisionSyncIntervalMs must be a non-negative finite number",
+        );
+      }
+      if (interval > 0) {
+        this.revisionSyncTimer = setInterval(() => {
+          void this.syncRevisions().catch((error: unknown) => {
+            this.options.logger?.warn("Shared revision store sync failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }, interval);
+        (this.revisionSyncTimer as unknown as { unref?: () => void }).unref?.();
+      }
     }
   }
 
@@ -222,6 +261,8 @@ export class DynamicGateway implements ToolRuntime {
         ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       });
 
+      await this.persistRevision(candidate);
+
       await this.emitAudit({
         type: "contract_published",
         timestamp: this.now(),
@@ -244,6 +285,11 @@ export class DynamicGateway implements ToolRuntime {
             candidate.revisionId,
           );
 
+        await this.persistRevision(activatedRevision, true);
+        if (previousRevision) {
+          await this.persistRevision(previousRevision, true);
+        }
+        await this.persistActive(activatedRevision);
         this.rebuildActiveRuntime();
 
         await this.emitAudit({
@@ -399,6 +445,13 @@ export class DynamicGateway implements ToolRuntime {
         throw err;
       }
 
+      try {
+        await this.persistRevision(candidate);
+      } catch (error) {
+        await adapter.close();
+        throw error;
+      }
+
       this.managedProxyAdapters.set(candidate.revisionId, adapter);
 
       await this.emitAudit({
@@ -438,6 +491,11 @@ export class DynamicGateway implements ToolRuntime {
             candidate.revisionId,
           );
 
+        await this.persistRevision(activatedRevision, true);
+        if (previousRevision) {
+          await this.persistRevision(previousRevision, true);
+        }
+        await this.persistActive(activatedRevision);
         this.rebuildActiveRuntime();
 
         await this.emitAudit({
@@ -473,6 +531,11 @@ export class DynamicGateway implements ToolRuntime {
       const { activatedRevision, previousRevision } =
         this.registry.activateRevision(tenantId, contractName, revisionId);
 
+      await this.persistRevision(activatedRevision, true);
+      if (previousRevision) {
+        await this.persistRevision(previousRevision, true);
+      }
+      await this.persistActive(activatedRevision);
       this.rebuildActiveRuntime();
 
       await this.emitAudit({
@@ -507,6 +570,8 @@ export class DynamicGateway implements ToolRuntime {
         contractName,
       );
 
+      await this.persistRevision(disabledRevision, true);
+      await this.persistClearActive(tenantId, contractName);
       this.rebuildActiveRuntime();
 
       await this.emitAudit({
@@ -540,6 +605,11 @@ export class DynamicGateway implements ToolRuntime {
           targetRevisionId,
         );
 
+      await this.persistRevision(reactivatedRevision, true);
+      if (rolledBackRevision) {
+        await this.persistRevision(rolledBackRevision, true);
+      }
+      await this.persistActive(reactivatedRevision);
       this.rebuildActiveRuntime();
 
       await this.emitAudit({
@@ -564,6 +634,170 @@ export class DynamicGateway implements ToolRuntime {
       await this.notifyToolsChanged();
 
       return reactivatedRevision;
+    });
+  }
+
+  /**
+   * Reconciles this replica's registry with the shared revision store.
+   *
+   * For every tenant/contract pair this replica knows, the shared active
+   * pointer is treated as authoritative: a revision another replica activated
+   * is activated here when it is materialized locally, and a contract another
+   * replica disabled is disabled here. Revisions this replica never published
+   * are reported under `missing`; their tool handlers only exist in the
+   * process that published them. Nothing is written back to the store.
+   */
+  async syncRevisions(): Promise<RevisionSyncResult> {
+    const store = this.revisionStore;
+    if (!store) {
+      throw new GatewayError(
+        "REVISION_STORE_UNAVAILABLE",
+        "syncRevisions requires a shared revision store",
+      );
+    }
+
+    return this.mutex.runExclusive(async () => {
+      const activated: RevisionSyncOutcome[] = [];
+      const deactivated: RevisionSyncOutcome[] = [];
+      const missing: RevisionSyncOutcome[] = [];
+      const errors: Array<{
+        tenantId: string;
+        contractName: string;
+        revisionId?: string;
+        message: string;
+      }> = [];
+      let changed = false;
+
+      for (const { tenantId, contractName } of this.registry.listContracts()) {
+        let sharedActive;
+        try {
+          sharedActive = await store.getActive(tenantId, contractName);
+        } catch (error) {
+          errors.push({
+            tenantId,
+            contractName,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+
+        const localActive = this.registry.getActiveRevision(
+          tenantId,
+          contractName,
+        );
+
+        if (sharedActive) {
+          if (localActive?.revisionId === sharedActive.revisionId) {
+            continue;
+          }
+
+          const local = this.registry.getRevision(sharedActive.revisionId);
+          if (
+            !local ||
+            local.tenantId !== tenantId ||
+            local.contractName !== contractName
+          ) {
+            missing.push({
+              tenantId,
+              contractName,
+              revisionId: sharedActive.revisionId,
+            });
+            continue;
+          }
+
+          try {
+            const { activatedRevision, previousRevision } =
+              this.registry.activateRevision(
+                tenantId,
+                contractName,
+                sharedActive.revisionId,
+              );
+            activated.push({
+              tenantId,
+              contractName,
+              revisionId: activatedRevision.revisionId,
+            });
+            changed = true;
+            await this.emitAudit({
+              type: "contract_activated",
+              timestamp: this.now(),
+              tenantId,
+              contractName,
+              revisionId: activatedRevision.revisionId,
+              ...(previousRevision?.revisionId !== undefined
+                ? { previousRevisionId: previousRevision.revisionId }
+                : {}),
+              toolCount: activatedRevision.tools.length,
+              details: { source: "revision_store_sync" },
+            });
+          } catch (error) {
+            errors.push({
+              tenantId,
+              contractName,
+              revisionId: sharedActive.revisionId,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+          continue;
+        }
+
+        // No shared active pointer means the contract was disabled, but only
+        // if the store has recorded revisions for it. An empty history is a
+        // store that has not seen this contract yet, not an instruction.
+        if (!localActive) {
+          continue;
+        }
+        let stored: readonly StoredContractRevision[];
+        try {
+          stored = await store.listRevisions(tenantId, contractName);
+        } catch (error) {
+          errors.push({
+            tenantId,
+            contractName,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        if (stored.length === 0) {
+          continue;
+        }
+
+        try {
+          const disabled = this.registry.disableRevision(
+            tenantId,
+            contractName,
+          );
+          deactivated.push({
+            tenantId,
+            contractName,
+            revisionId: disabled.revisionId,
+          });
+          changed = true;
+          await this.emitAudit({
+            type: "contract_disabled",
+            timestamp: this.now(),
+            tenantId,
+            contractName,
+            revisionId: disabled.revisionId,
+            toolCount: disabled.tools.length,
+            details: { source: "revision_store_sync" },
+          });
+        } catch (error) {
+          errors.push({
+            tenantId,
+            contractName,
+            revisionId: localActive.revisionId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      if (changed) {
+        this.rebuildActiveRuntime();
+        await this.notifyToolsChanged();
+      }
+
+      return { activated, deactivated, missing, errors };
     });
   }
 
@@ -697,11 +931,24 @@ export class DynamicGateway implements ToolRuntime {
    */
   async close(): Promise<void> {
     return this.mutex.runExclusive(async () => {
+      if (this.revisionSyncTimer) {
+        clearInterval(this.revisionSyncTimer);
+        this.revisionSyncTimer = undefined;
+      }
       const adapters = Array.from(this.managedProxyAdapters.values());
       this.managedProxyAdapters.clear();
       await Promise.all(adapters.map((a) => a.close()));
       this.toolChangeListeners.clear();
       this.activeRuntime = this.buildEmptyRuntime();
+      if (this.revisionStore?.close) {
+        try {
+          await this.revisionStore.close();
+        } catch (error) {
+          this.options.logger?.warn("Shared revision store close failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
     });
   }
 
@@ -722,6 +969,100 @@ export class DynamicGateway implements ToolRuntime {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+  }
+
+  private storedRevision(revision: ContractRevision): StoredContractRevision {
+    const requiredScopes = revision.authConfig?.requiredScopes;
+    return {
+      revisionId: revision.revisionId,
+      tenantId: revision.tenantId,
+      contractName: revision.contractName,
+      sourceHash: revision.sourceHash,
+      createdAt: revision.createdAt,
+      status: revision.status,
+      tools: revision.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      })),
+      destinationPolicy: {
+        baseUrl: revision.destinationPolicy.baseUrl,
+        allowedHosts: [...revision.destinationPolicy.allowedHosts],
+        ...(revision.destinationPolicy.allowInsecureHttp !== undefined
+          ? {
+              allowInsecureHttp: revision.destinationPolicy.allowInsecureHttp,
+            }
+          : {}),
+      },
+      // `credentialProvider` is executable secret material and is never
+      // persisted. Only the authorization scopes travel with the record.
+      ...(requiredScopes && requiredScopes.length > 0
+        ? { authConfig: { requiredScopes: [...requiredScopes] } }
+        : {}),
+      ...(revision.limits !== undefined
+        ? { limits: { ...revision.limits } }
+        : {}),
+      ...(revision.metadata !== undefined
+        ? { metadata: revision.metadata }
+        : {}),
+      storedAt: this.now(),
+    };
+  }
+
+  private async persistRevision(
+    revision: ContractRevision,
+    updateLifecycle = false,
+  ): Promise<void> {
+    const store = this.revisionStore;
+    if (!store) return;
+    try {
+      await store.putRevision(this.storedRevision(revision), {
+        updateLifecycle,
+      });
+    } catch (error) {
+      if (error instanceof GatewayError) throw error;
+      throw new GatewayError(
+        "REVISION_STORE_UNAVAILABLE",
+        `Failed to persist revision '${revision.revisionId}' for contract '${revision.contractName}': ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
+  private async persistActive(revision: ContractRevision): Promise<void> {
+    const store = this.revisionStore;
+    if (!store) return;
+    try {
+      await store.setActive({
+        tenantId: revision.tenantId,
+        contractName: revision.contractName,
+        revisionId: revision.revisionId,
+        updatedAt: this.now(),
+      });
+    } catch (error) {
+      throw new GatewayError(
+        "REVISION_STORE_UNAVAILABLE",
+        `Failed to record active revision '${revision.revisionId}' for contract '${revision.contractName}': ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
+  private async persistClearActive(
+    tenantId: string,
+    contractName: string,
+  ): Promise<void> {
+    const store = this.revisionStore;
+    if (!store) return;
+    try {
+      await store.clearActive(tenantId, contractName);
+    } catch (error) {
+      throw new GatewayError(
+        "REVISION_STORE_UNAVAILABLE",
+        `Failed to clear the active revision for contract '${contractName}': ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
   }
 

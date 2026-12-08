@@ -317,6 +317,8 @@ New revisions compile and validate in an isolated candidate state (`ContractRegi
 
 Atomic activation swaps the shared runtime instance (`this.activeRuntime = nextRuntime`), ensuring in-flight requests on previous revisions complete cleanly while new calls immediately observe the updated toolset. Rollback restores a prior revision and disabling removes a contract's tools from discovery and execution, emitting structured, redacted audit events (`contract_published`, `contract_activated`, `contract_disabled`, `contract_rolled_back`). Discovery (`listTools`) and invocation (`callTool`) are strictly scoped to the caller's tenant context: missing context fails closed with `AUTH_REQUIRED`, and cross-tenant requests fail closed with `TOOL_NOT_FOUND` (ADR 0008, ADR 0026).
 
+Replicas can opt into a shared revision registry (ADR 0037). Revision records and per-contract active pointers are written through a `RevisionStore` over the configured storage driver, and `syncRevisions()` applies another replica's activation, rollback, or disable to the local registry. Handlers and upstream credentials remain process-local: the store carries discovery metadata and policy only, and a replica that has not compiled the shared revision reports it as `missing` rather than serving it.
+
 ## 8. Core interfaces
 
 ```ts

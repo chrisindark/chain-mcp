@@ -22,7 +22,7 @@ import {
   type TelemetryEvent,
 } from "@chainmcp/storage";
 
-import { DynamicGateway } from "../src/index.js";
+import { DynamicGateway, KeyValueRevisionStore } from "../src/index.js";
 
 /**
  * Milestone 15 high-availability validation.
@@ -46,12 +46,13 @@ import { DynamicGateway } from "../src/index.js";
  * - telemetry from every replica lands in the shared Postgres ring buffer;
  * - the remaining replicas keep serving after one shuts down.
  *
- * The contract registry is intentionally process-local: every replica is
- * configured by publishing the same contract and tool definitions at start-up.
- * `revisionIds: "content"` makes those independent publications derive the
- * same revision IDs, so cache keys (which include `contractRevision`) line up
- * across replicas. The registry itself is not shared; see
- * `docs/high-availability.md`.
+ * Every replica is configured by publishing the same contract and tool
+ * definitions at start-up. `revisionIds: "content"` makes those independent
+ * publications derive the same revision IDs, so cache keys (which include
+ * `contractRevision`) line up across replicas. A shared revision store backed
+ * by PostgreSQL additionally replicates revision records and active pointers,
+ * so activation, rollback, and disable converge across replicas; tool handlers
+ * remain process-local by design. See `docs/high-availability.md`.
  */
 const postgresUrl = process.env.CHAINMCP_TEST_POSTGRES_URL;
 const redisUrl = process.env.CHAINMCP_TEST_REDIS_URL;
@@ -250,6 +251,9 @@ describeHa("Multi-replica gateway HA validation (integration)", () => {
         },
         metrics,
         revisionIds: "content",
+        revisionStore: new KeyValueRevisionStore({
+          store: storage.getKeyValueStore(namespace("revisions")),
+        }),
       });
       const executions = new Map<string, number>();
       const destinationPolicy = {
@@ -468,6 +472,107 @@ describeHa("Multi-replica gateway HA validation (integration)", () => {
         .map((event) => event.cacheOutcome),
     ).toEqual(["hit"]);
   }, 60_000);
+
+  it("converges revision activation, rollback, and disable across replicas", async () => {
+    const policy = {
+      baseUrl: "https://ha.example.com",
+      allowedHosts: ["ha.example.com"],
+    };
+    const contractName = "ha-registry";
+    const activeId = (replica: Replica) =>
+      replica.gateway.getRegistry().getActiveRevision(LOAD_TENANT, contractName)
+        ?.revisionId;
+
+    for (const replica of replicas) {
+      await replica.gateway.publishContract({
+        tenantId: LOAD_TENANT,
+        contractName,
+        tools: [
+          toolFor(
+            replica.id,
+            replica.executions,
+            LOAD_TENANT,
+            "ha_registry_v1",
+          ),
+        ],
+        destinationPolicy: policy,
+      });
+    }
+    const v1 = activeId(replicas[0]!);
+    expect(v1).toBeDefined();
+    for (const replica of replicas.slice(1)) {
+      expect(activeId(replica)).toBe(v1);
+    }
+
+    for (const replica of replicas) {
+      await replica.gateway.publishContract({
+        tenantId: LOAD_TENANT,
+        contractName,
+        tools: [
+          toolFor(
+            replica.id,
+            replica.executions,
+            LOAD_TENANT,
+            "ha_registry_v2",
+          ),
+        ],
+        destinationPolicy: policy,
+      });
+    }
+    const v2 = activeId(replicas[0]!);
+    expect(v2).toBeDefined();
+    expect(v2).not.toBe(v1);
+    for (const replica of replicas.slice(1)) {
+      expect(activeId(replica)).toBe(v2);
+    }
+
+    // Rolling back on one replica propagates to the others on the next sync.
+    await replicas[0]!.gateway.rollbackContract(
+      LOAD_TENANT,
+      contractName,
+      v1 as string,
+    );
+    for (const replica of replicas.slice(1)) {
+      const sync = await replica.gateway.syncRevisions();
+      expect(sync.errors).toEqual([]);
+      expect(sync.missing).toEqual([]);
+      expect(sync.activated).toContainEqual({
+        tenantId: LOAD_TENANT,
+        contractName,
+        revisionId: v1,
+      });
+      expect(activeId(replica)).toBe(v1);
+    }
+
+    const rolledBackCall = await callTool(
+      replicas[1]!,
+      LOAD_TENANT,
+      "ha_registry_v1",
+      { seq: 1 },
+    );
+    expect(rolledBackCall.isError, rolledBackCall.text).toBe(false);
+    expect(rolledBackCall.value?.replica).toBe(replicas[1]!.id);
+
+    // Disabling on one replica also propagates, removing the tools.
+    await replicas[0]!.gateway.disableContract(LOAD_TENANT, contractName);
+    for (const replica of replicas.slice(1)) {
+      const sync = await replica.gateway.syncRevisions();
+      expect(sync.errors).toEqual([]);
+      expect(sync.deactivated).toContainEqual({
+        tenantId: LOAD_TENANT,
+        contractName,
+        revisionId: v1,
+      });
+      expect(activeId(replica)).toBeUndefined();
+    }
+    const disabledCall = await callTool(
+      replicas[1]!,
+      LOAD_TENANT,
+      "ha_registry_v1",
+      { seq: 2 },
+    );
+    expect(disabledCall.isError).toBe(true);
+  }, 120_000);
 
   it("shares persisted state and telemetry through PostgreSQL", async () => {
     const kvNamespace = namespace("kv");

@@ -6,10 +6,11 @@ persistence. It describes the validated topology, the results of the Milestone
 15 load test, and the production runbook. The current boundaries are recorded in
 [`docs/limitations.md`](./limitations.md).
 
-> **Status:** data-plane HA is validated. The control plane is not shared yet:
-> each replica publishes its own contract revisions. Set
-> `revisionIds: "content"` so independent replicas derive the same revision IDs
-> and reuse each other's cached results (ADR 0035). See
+> **Status:** data-plane HA is validated. The control plane can be shared: set
+> `revisionIds: "content"` and enable `revisionRegistry` so replicas persist
+> revision records and reconcile activation, rollback, and disable through the
+> same store (ADR 0037). Without the registry, each replica publishes its own
+> revisions and only cache identity is shared (ADR 0035). See
 > [Known gaps](#known-gaps).
 
 ## Topology
@@ -45,16 +46,16 @@ can move between replicas.
 
 ## What is shared
 
-| State                        | Backend                                        | Shared across replicas              |
-| ---------------------------- | ---------------------------------------------- | ----------------------------------- |
-| Tenant/principal/tool quotas | Redis (`DistributedRateLimiter`, atomic Lua)   | Yes                                 |
-| Concurrency permits          | Redis (`DistributedRateLimiter`)               | Yes                                 |
-| Cached tool results          | Redis (`RedisCacheStore`)                      | With content-addressed revision IDs |
-| Control-plane key-value data | `PostgresStorageDriver` (`chainmcp_kv`)        | Yes                                 |
-| Result-handle payloads       | `PostgresStorageDriver` (`chainmcp_blobs`)     | Yes                                 |
-| Telemetry ring buffer        | `PostgresStorageDriver` (`chainmcp_telemetry`) | Yes                                 |
-| Contract revisions           | Process memory (per replica)                   | No                                  |
-| In-flight MCP sessions       | Process memory (per replica)                   | No                                  |
+| State                        | Backend                                        | Shared across replicas                            |
+| ---------------------------- | ---------------------------------------------- | ------------------------------------------------- |
+| Tenant/principal/tool quotas | Redis (`DistributedRateLimiter`, atomic Lua)   | Yes                                               |
+| Concurrency permits          | Redis (`DistributedRateLimiter`)               | Yes                                               |
+| Cached tool results          | Redis (`RedisCacheStore`)                      | With content-addressed revision IDs               |
+| Control-plane key-value data | `PostgresStorageDriver` (`chainmcp_kv`)        | Yes                                               |
+| Result-handle payloads       | `PostgresStorageDriver` (`chainmcp_blobs`)     | Yes                                               |
+| Telemetry ring buffer        | `PostgresStorageDriver` (`chainmcp_telemetry`) | Yes                                               |
+| Contract revisions           | `PostgresStorageDriver` + `revisionRegistry`   | Records and active pointers; handlers per replica |
+| In-flight MCP sessions       | Process memory (per replica)                   | No                                                |
 
 The cache row is the important caveat: cache keys include the tool's
 `contractRevision`. By default the gateway stamps a revision ID per process
@@ -81,13 +82,57 @@ With content addressing, the revision ID is a digest of the contract content
 and policy, so independently bootstrapped replicas that publish identical
 content derive the same ID and share revision-partitioned cache entries.
 Republishing unchanged content is idempotent: it reuses the existing revision,
-its original `createdAt`/metadata, and one history entry. The registry itself
-is still process-local; nothing is replicated between replicas. See ADR 0035.
+its original `createdAt`/metadata, and one history entry. See ADR 0035.
 
 Cache reuse assumes identical content means identical behavior. Manually
 supplied tools with the same name, description, and input schema but different
 handler code derive the same revision ID, so publish the same contract everywhere
 you enable content addressing.
+
+### Shared revision registry
+
+Content addressing aligns revision IDs; it does not share the registry. To also
+share revision history and activation state, enable the persisted registry
+(ADR 0037):
+
+```yaml
+revisionIds: content
+storage:
+  enabled: true
+  driver: postgres
+  url: ${CHAINMCP_DATABASE_URL}
+revisionRegistry:
+  enabled: true
+  syncIntervalMs: 5000
+contracts:
+  - name: petstore
+    tenantId: tenant-1
+    spec: ./petstore.yaml
+    destination:
+      baseUrl: https://api.petstore.com
+      allowedHosts: [api.petstore.com]
+```
+
+Each replica still compiles and registers its own executable tools. The store
+holds serializable revision records (tool summaries, destination policy,
+required scopes, limits, metadata) and the active pointer per contract. It never
+holds handlers, upstream credentials, tool arguments, or results. A replica
+writes its revision on publication, and every activation, rollback, or disable
+writes the pointer; `syncRevisions()` (or the `syncIntervalMs` poll) applies the
+shared pointer to the local registry and emits the normal audit events.
+
+A replica that has not materialized the shared active revision (for example,
+because it booted with different contract content) reports it as `missing` and
+keeps its own revision. The store cannot move a handler closure between
+processes, so it never pretends a missing revision is servable.
+
+Publication is still an explicit desired-state action: a replica that boots and
+republishes its configured contracts re-activates that content, even if another
+replica had rolled the contract back. Rollback propagation is durable for
+running replicas; make rollback survive replacement by rolling the deployed
+configuration back as well. `revisionRegistry.enabled` requires
+`revisionIds: content` and `storage.enabled: true`, and the config schema
+rejects other combinations.
 
 ## Validated load test
 
@@ -110,12 +155,17 @@ What it asserts:
 4. **PostgreSQL persistence:** a key-value record and a result-handle blob
    written through one replica are read through another; every replica's
    buffered telemetry lands in the shared ring buffer under the same run ID.
-5. **Replica loss:** after one replica's clients, HTTP server, gateway, pool, and
+5. **Shared revision registry:** a rollback or disable performed on one replica
+   is applied to the others by `syncRevisions()`, and calls execute the restored
+   revision's local handler or fail closed after the disable.
+6. **Replica loss:** after one replica's clients, HTTP server, gateway, pool, and
    Redis client are closed, the surviving replicas keep serving calls and can
    still read the payload the lost replica wrote.
 
-The suite uses `revisionIds: "content"` on every replica, so assertions 3 and 5
-cover the shared revision identity rather than only same-replica cache hits.
+The suite uses `revisionIds: "content"` and a PostgreSQL-backed
+`KeyValueRevisionStore` on every replica, so assertions 3 and 5 cover shared
+revision identity and control-plane reconciliation rather than only
+same-replica cache hits.
 
 Validation on 2026-12-08 with content-addressed revision IDs confirmed the
 cross-replica cache hit in addition to the baseline below.
@@ -229,9 +279,14 @@ pending versions, the rest wait (up to 30 seconds) and then re-read the ledger.
    then send `SIGTERM`.
 3. Replace it, let it publish its revisions and pass `/readyz`, then return it
    to rotation.
-4. Repeat. Because revisions are process-local, this is a republish per
-   replica, not a coordinated rollout; a client may see `tools/list_changed`
-   during each step.
+4. Repeat. With `revisionRegistry` enabled, activation state is shared but each
+   replacement still republishes its own handlers and reasserts the deployed
+   content. A client may see `tools/list_changed` during each step.
+
+A rollback or disable performed through one replica's `DynamicGateway` reaches
+the others on the next sync interval. To make that durable across replica
+replacement, also roll back the deployed contract configuration; a boot
+publication re-activates the content it was given.
 
 When `revisionIds: "content"` is enabled, roll every replica to the same
 contract content. A mixed fleet (old and new content) publishes two different
@@ -242,11 +297,11 @@ by TTL.
 
 ## Known gaps
 
-- **No shared contract registry.** Revisions are in memory per replica. Content
-  addressing (`revisionIds: "content"`, ADR 0035) makes independently
-  bootstrapped replicas agree on revision IDs, so they can reuse cached
-  results, but the revisions themselves are not replicated. A persisted
-  revision registry is not implemented; see `docs/limitations.md`.
+- **Executable tools are not replicated.** With `revisionRegistry` enabled,
+  revision records and active pointers are shared, but tool handlers and
+  upstream credentials remain process-local. A replica that has not compiled the
+  shared active revision reports it as `missing`; boot publication reasserts the
+  configured content over an earlier rollback. See ADR 0037.
 - **No automatic failover or leader election.** The load balancer and
   orchestrator own replica replacement.
 - **No down migrations or standalone migration command.** The PostgreSQL

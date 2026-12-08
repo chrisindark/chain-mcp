@@ -837,6 +837,30 @@ export const GatewayContractConfigSchema = z
 
 export type GatewayContractConfig = z.infer<typeof GatewayContractConfigSchema>;
 
+export const GatewayRevisionRegistryConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /** Key-value namespace inside the configured storage driver. */
+    namespace: z
+      .string()
+      .min(1)
+      .max(128)
+      .default("chainmcp_contract_revisions"),
+    /** Background reconciliation interval; 0 disables polling. */
+    syncIntervalMs: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(3_600_000)
+      .default(5_000),
+  })
+  .strict()
+  .prefault({});
+
+export type GatewayRevisionRegistryConfig = z.infer<
+  typeof GatewayRevisionRegistryConfigSchema
+>;
+
 export const GatewayConfigSchema = z
   .object({
     version: z.literal(1),
@@ -859,8 +883,31 @@ export const GatewayConfigSchema = z
     // `content` makes every replica that publishes identical contract content
     // derive the same revision IDs, so shared caches are reused across replicas.
     revisionIds: z.enum(["process", "content"]).default("process"),
+    // Opt-in shared registry: revision records and active pointers are stored
+    // in the configured `storage` driver so replicas can reconcile with each
+    // other. Requires content-addressed revision IDs.
+    revisionRegistry: GatewayRevisionRegistryConfigSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((config, ctx) => {
+    if (!config.revisionRegistry.enabled) return;
+    if (!config.storage.enabled) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["revisionRegistry", "enabled"],
+        message:
+          "revisionRegistry.enabled requires storage.enabled: true so replicas share one key-value backend",
+      });
+    }
+    if (config.revisionIds !== "content") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["revisionIds"],
+        message:
+          'revisionRegistry.enabled requires revisionIds: "content" so replicas derive the same revision IDs',
+      });
+    }
+  });
 
 export type GatewayConfig = z.infer<typeof GatewayConfigSchema>;
 

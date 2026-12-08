@@ -212,11 +212,20 @@
     {
       "id": "shared-revision-identity",
       "doc": "docs/high-availability.md",
-      "claim": "so independent replicas derive the same revision IDs",
+      "claim": "independently bootstrapped replicas that publish identical",
       "source": "packages/gateway/src/registry.ts",
       "export": "ContractRegistry",
       "test": "packages/gateway/tests/registry.test.ts",
       "testNeedle": "derives the same revision ID for identical content in separate registries"
+    },
+    {
+      "id": "shared-revision-registry",
+      "doc": "docs/high-availability.md",
+      "claim": "holds serializable revision records (tool summaries, destination policy,",
+      "source": "packages/gateway/src/revision-store.ts",
+      "export": "KeyValueRevisionStore",
+      "test": "packages/gateway/tests/ha.integration.test.ts",
+      "testNeedle": "converges revision activation, rollback, and disable across replicas"
     },
     {
       "id": "postgres-schema-migrations",

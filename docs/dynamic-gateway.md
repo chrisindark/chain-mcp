@@ -33,7 +33,10 @@ Each `ContractRevision` contains:
    - A candidate `ContractRevision` is stored in the `ContractRegistry`.
 2. **Audit Event Emission:**
    - A redacted `contract_published` audit event is emitted to the configured `GatewayAuditSink`.
-3. **Atomic Activation:**
+3. **Shared Registry Persistence (opt-in):**
+   - When a `revisionStore` is configured, the candidate record is written to the shared store before activation. The record contains revision identity, tool summaries, destination policy, required scopes, limits, and metadata — never handlers, upstream credentials, tool arguments, or results.
+   - Activation, rollback, and disable update the stored lifecycle status and the active pointer. A store failure fails the operation instead of silently diverging.
+4. **Atomic Activation:**
    - When activated (default `autoActivate: true`), the revision status becomes `"active"`.
    - Any prior active revision for that contract becomes `"superseded"`.
    - The gateway constructs a new `InMemoryToolRuntime` snapshot with all currently active tools across all tenants, and atomically updates `this.activeRuntime = nextRuntime`.
@@ -83,6 +86,13 @@ server:
   port: 3333
   path: /mcp
 revisionIds: content # Optional: "process" (default) or "content"
+storage: # Required when revisionRegistry.enabled is true
+  enabled: true
+  driver: postgres
+  url: ${CHAINMCP_DATABASE_URL}
+revisionRegistry: # Optional shared revision records and activation state
+  enabled: true
+  syncIntervalMs: 5000
 contracts:
   - name: customers
     tenantId: tenant-crm
@@ -114,9 +124,53 @@ content is idempotent: it returns the existing revision, its original
 
 Cache reuse assumes identical content means identical behavior. Manually
 supplied tools with the same name, description, and schema but different
-handler code derive the same ID. The registry is still process-local; content
-addressing aligns identities, it does not replicate revisions. See ADR 0035
-and [`docs/high-availability.md`](./high-availability.md).
+handler code derive the same ID. Content addressing aligns identities; it does
+not replicate revisions. See ADR 0035.
+
+## Shared revision registry
+
+To share revision history and activation state across replicas, configure a
+`RevisionStore` programmatically or enable `revisionRegistry` in the gateway
+configuration (ADR 0037):
+
+```yaml
+revisionIds: content
+storage:
+  enabled: true
+  driver: postgres
+  url: ${CHAINMCP_DATABASE_URL}
+revisionRegistry:
+  enabled: true
+  namespace: chainmcp_contract_revisions
+  syncIntervalMs: 5000
+```
+
+```ts
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
+
+const gateway = new DynamicGateway({
+  revisionIds: "content",
+  revisionStore: new KeyValueRevisionStore({
+    store: storageDriver.getKeyValueStore("chainmcp_contract_revisions"),
+  }),
+  revisionSyncIntervalMs: 5_000, // 0 disables polling
+});
+
+// Manual reconciliation, e.g. from an admin endpoint.
+const result = await gateway.syncRevisions();
+// { activated, deactivated, missing, errors }
+```
+
+Each replica still compiles and registers its own executable tools. The store
+holds revision records and one active pointer per contract. `syncRevisions()`
+activates a shared revision that is materialized locally, disables a contract
+the shared store disabled, and reports revisions this replica never published
+under `missing`. Enabling a store without `revisionIds: content` fails fast.
+
+Publication is an explicit desired-state action: a replica that republishes its
+configured contracts re-activates that content, even if another replica had
+rolled it back. See [`docs/high-availability.md`](./high-availability.md) for
+the operational runbook.
 
 ## Programmatic usage
 

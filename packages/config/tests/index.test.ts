@@ -1814,6 +1814,41 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
       ).toBe(false);
     });
 
+    it("parses the shared revision registry and requires content IDs plus storage", () => {
+      const base = {
+        version: 1,
+        name: "gw",
+        contracts: [],
+        revisionIds: "content",
+        storage: { enabled: true, driver: "sqlite" },
+      };
+
+      const config = parseGatewayConfig({
+        ...base,
+        revisionRegistry: { enabled: true },
+      });
+      expect(config.revisionRegistry).toEqual({
+        enabled: true,
+        namespace: "chainmcp_contract_revisions",
+        syncIntervalMs: 5_000,
+      });
+
+      expect(
+        safeParseGatewayConfig({
+          ...base,
+          revisionIds: "process",
+          revisionRegistry: { enabled: true },
+        }).success,
+      ).toBe(false);
+      expect(
+        safeParseGatewayConfig({
+          ...base,
+          storage: { enabled: false },
+          revisionRegistry: { enabled: true },
+        }).success,
+      ).toBe(false);
+    });
+
     it("rejects invalid contract names or missing destinations", () => {
       const result = safeParseGatewayConfig({
         version: 1,

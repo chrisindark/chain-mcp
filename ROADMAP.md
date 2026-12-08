@@ -690,6 +690,23 @@ applies the baseline to a fresh schema, proves repeat and concurrent runs apply
 once, and asserts the three drift refusals. `docs/high-availability.md` now
 documents the migration runbook.
 
+**Status (2026-12-08, persisted revision registry):** the control-plane
+records are now shareable. With `revisionRegistry.enabled`, `DynamicGateway`
+writes serializable revision records and an active pointer per contract through
+a `RevisionStore` backed by the configured storage driver (ADR 0037).
+`syncRevisions()` (or the `syncIntervalMs` poll) applies another replica's
+activation, rollback, or disable to the local registry and emits the normal
+audit events; `KeyValueRevisionStore` uses the existing tenant-partitioned
+key-value store. Records never contain handlers, upstream credentials, tool
+arguments, or results, so a replica that never compiled the shared revision
+reports it as `missing` and keeps its own content. The store requires
+`revisionIds: "content"` and `storage.enabled: true`; boot publication remains
+explicit desired state, so a replacement replica re-activates the content it was
+configured with. The HA integration suite now asserts a rollback and a disable
+propagating across three replicas, in addition to shared cache identity.
+Automatic failover and cross-replica session migration remain open in
+`docs/limitations.md`.
+
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 
 ## Deferred and out of scope

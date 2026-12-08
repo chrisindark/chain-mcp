@@ -66,6 +66,11 @@ destination policy, tool ownership, and schema audits have passed. Revision IDs
 are not secrets, and the authorization partition is still a separate cache key
 component.
 
+> **Update (2026-12-08):** Cross-replica revision propagation, left out of scope
+> below, is implemented separately as an opt-in persisted registry in
+> [ADR 0037](0037-shared-contract-revision-registry.md). Content addressing
+> remains the required identity strategy when that store is enabled.
+
 ## Consequences
 
 - A multi-replica deployment that sets `revisionIds: "content"` gets
