@@ -4,6 +4,7 @@ import {
 } from "@chainmcp/config";
 import {
   activateStoredRevision,
+  disableStoredRevision,
   GatewayError,
   KeyValueRevisionStore,
   rollbackStoredRevision,
@@ -139,8 +140,35 @@ export async function gatewayRevisionCommand(
     if (!options.contract) {
       throw new Error(`Gateway ${action} requires --contract <name>.`);
     }
-    if (!options.revisionId) {
+    if (action !== "disable" && !options.revisionId) {
       throw new Error(`Gateway ${action} requires --revision <revisionId>.`);
+    }
+
+    if (action === "disable") {
+      const disabled = await disableStoredRevision(store, {
+        tenantId,
+        contractName: options.contract,
+      });
+      const summary = summarize(
+        disabled.revision,
+        disabled.revision.revisionId,
+      );
+
+      if (options.json) {
+        log(
+          JSON.stringify(
+            { ok: true, action, tenantId, revision: summary },
+            null,
+            2,
+          ),
+        );
+      } else {
+        log(
+          `Disabled contract '${summary.contractName}' (tenant '${summary.tenantId}').`,
+        );
+      }
+
+      return { ok: true, action, tenantId, revision: summary };
     }
 
     const transition =
@@ -148,12 +176,12 @@ export async function gatewayRevisionCommand(
         ? activateStoredRevision(store, {
             tenantId,
             contractName: options.contract,
-            revisionId: options.revisionId,
+            revisionId: options.revisionId as string,
           })
         : rollbackStoredRevision(store, {
             tenantId,
             contractName: options.contract,
-            revisionId: options.revisionId,
+            revisionId: options.revisionId as string,
           });
     const result = await transition;
     const summary = summarize(result.revision, result.revision.revisionId);

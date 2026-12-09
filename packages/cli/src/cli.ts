@@ -109,10 +109,10 @@ Command options:
     --tenant <id>        Tenant identifier for context (default: unset)
     --allow-unauthenticated-http Explicitly allow unauthenticated HTTP on non-loopback hosts
 
-  gateway revisions|activate|rollback:
+  gateway revisions|activate|rollback|disable:
     --config <path>      Path to gateway.config.yaml with revisionRegistry.enabled
     --tenant <id>        Tenant identifier (defaults to config tenant)
-    --contract <name>    Contract name (required for activate and rollback)
+    --contract <name>    Contract name (required for activate, rollback, and disable)
     --revision <id>      Target revision ID (required for activate and rollback)
     --json               Emit revision state as JSON
 
@@ -715,7 +715,8 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
       if (
         subCommand === "revisions" ||
         subCommand === "activate" ||
-        subCommand === "rollback"
+        subCommand === "rollback" ||
+        subCommand === "disable"
       ) {
         const result = await gatewayRevisionCommand({
           action: subCommand === "revisions" ? "list" : subCommand,
@@ -738,7 +739,7 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
       }
 
       errLog(
-        `Unknown gateway subcommand: '${subCommand}'. Expected 'chainmcp gateway serve', 'chainmcp gateway revisions', 'chainmcp gateway activate', or 'chainmcp gateway rollback'.`,
+        `Unknown gateway subcommand: '${subCommand}'. Expected 'chainmcp gateway serve', 'chainmcp gateway revisions', 'chainmcp gateway activate', 'chainmcp gateway rollback', or 'chainmcp gateway disable'.`,
       );
       return 1;
     }

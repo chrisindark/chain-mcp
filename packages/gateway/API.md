@@ -233,6 +233,11 @@ export function rollbackStoredRevision(
   options: StoredRevisionTransitionOptions,
 ): Promise<StoredRevisionTransitionResult>;
 
+export function disableStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionDisableOptions,
+): Promise<StoredRevisionTransitionResult>;
+
 export class DynamicGateway implements ToolRuntime {
   readonly tenantMode: "multi-tenant";
   constructor(options?: DynamicGatewayOptions);

@@ -225,6 +225,74 @@ contracts: []
     });
   });
 
+  it("disables the active contract and clears the shared pointer", async () => {
+    const { first, second } = await seed();
+    const lines: string[] = [];
+
+    const code = await runCli(
+      [
+        "gateway",
+        "disable",
+        "--config",
+        configPath,
+        "--tenant",
+        TENANT,
+        "--contract",
+        "petstore",
+        "--json",
+      ],
+      { stdout: (line) => lines.push(line) },
+    );
+
+    expect(code).toBe(0);
+    const output = JSON.parse(lines.join("\n")) as {
+      revision: { revisionId: string; status: string };
+    };
+    expect(output.revision).toMatchObject({
+      revisionId: first.revisionId,
+      status: "disabled",
+    });
+    expect(await readState()).toEqual({
+      active: undefined,
+      statuses: {
+        [first.revisionId]: "disabled",
+        [second.revisionId]: "candidate",
+      },
+    });
+  });
+
+  it("fails closed when disabling a contract with no active pointer", async () => {
+    await seed();
+    const errors: string[] = [];
+
+    await runCli([
+      "gateway",
+      "disable",
+      "--config",
+      configPath,
+      "--tenant",
+      TENANT,
+      "--contract",
+      "petstore",
+    ]);
+    const secondCode = await runCli(
+      [
+        "gateway",
+        "disable",
+        "--config",
+        configPath,
+        "--tenant",
+        TENANT,
+        "--contract",
+        "petstore",
+      ],
+      { stderr: (line) => errors.push(line) },
+    );
+
+    expect(secondCode).toBe(1);
+    expect(errors.join("\n")).toContain("CONTRACT_NOT_FOUND");
+  });
+
   it("renders a terminal listing with the active marker", async () => {
     const { first } = await seed();
     const lines: string[] = [];

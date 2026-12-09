@@ -17,7 +17,9 @@ export {
 } from "./revision-store.js";
 export {
   activateStoredRevision,
+  disableStoredRevision,
   rollbackStoredRevision,
+  type StoredRevisionDisableOptions,
   type StoredRevisionTransitionOptions,
   type StoredRevisionTransitionResult,
 } from "./revision-control.js";

@@ -17,6 +17,11 @@ export interface StoredRevisionTransitionResult {
   readonly previousRevision?: StoredContractRevision | undefined;
 }
 
+export interface StoredRevisionDisableOptions {
+  readonly tenantId: string;
+  readonly contractName: string;
+}
+
 function assertIdentifier(value: string, label: string): void {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new GatewayError(
@@ -180,4 +185,50 @@ export async function rollbackStoredRevision(
   options: StoredRevisionTransitionOptions,
 ): Promise<StoredRevisionTransitionResult> {
   return transitionStoredRevision(store, options, "rollback");
+}
+
+/**
+ * Disables the contract's active revision and clears the shared active
+ * pointer. Replicas deactivate the contract on their next sync. Mirrors
+ * `DynamicGateway.disableContract`, so an operator cannot create a state the
+ * runtime would reject.
+ */
+export async function disableStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionDisableOptions,
+): Promise<StoredRevisionTransitionResult> {
+  assertIdentifier(options.tenantId, "tenantId");
+  assertIdentifier(options.contractName, "contractName");
+
+  const current = await store.getActive(options.tenantId, options.contractName);
+  if (!current) {
+    throw new GatewayError(
+      "CONTRACT_NOT_FOUND",
+      `No active revision found for tenant '${options.tenantId}' and contract '${options.contractName}' to disable`,
+    );
+  }
+
+  const active = await store.getRevision(
+    options.tenantId,
+    options.contractName,
+    current.revisionId,
+  );
+  if (!active) {
+    throw new GatewayError(
+      "REVISION_STORE_INVALID",
+      `Active revision '${current.revisionId}' for contract '${options.contractName}' has no stored record`,
+    );
+  }
+
+  const disabledRevision: StoredContractRevision = {
+    ...active,
+    status: "disabled" satisfies ContractRevisionStatus,
+  };
+
+  // Record the lifecycle transition before clearing the pointer so a partial
+  // failure never leaves an unrecorded disable advertised to replicas.
+  await store.putRevision(disabledRevision, { updateLifecycle: true });
+  await store.clearActive(options.tenantId, options.contractName);
+
+  return { revision: disabledRevision };
 }

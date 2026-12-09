@@ -241,7 +241,7 @@ export interface GatewayServeResult {
 }
 
 export interface GatewayRevisionCommandOptions {
-  action?: "list" | "activate" | "rollback" | undefined;
+  action?: "list" | "activate" | "rollback" | "disable" | undefined;
   config?: string | undefined;
   tenantId?: string | undefined;
   contract?: string | undefined;

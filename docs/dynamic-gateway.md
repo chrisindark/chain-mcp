@@ -91,14 +91,18 @@ chainmcp gateway activate --config gateway.config.yaml --tenant tenant-crm \
 # Roll back to an earlier revision
 chainmcp gateway rollback --config gateway.config.yaml --tenant tenant-crm \
   --contract customers --revision rev_fedcba9876543210
+
+# Disable the active contract and clear the shared active pointer
+chainmcp gateway disable --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers
 ```
 
 These commands write the same lifecycle records and active pointer as
 `DynamicGateway`; running replicas apply the change on their next
 `revisionRegistry.syncIntervalMs` tick. They never persist handlers or
 credentials, and they fail closed on an unknown revision, a tool-name
-collision with another active contract, a missing tenant, or a registry that is
-not enabled. A revision that a replica has not published locally is reported as
+collision with another active contract, a contract with no active revision to
+disable, a missing tenant, or a registry that is not enabled. A revision that a replica has not published locally is reported as
 `missing` by that replica rather than being served, so roll every replica to
 the revision's content before activating it. Add `--json` for machine-readable
 output.

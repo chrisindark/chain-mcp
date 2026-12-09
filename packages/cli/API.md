@@ -18,6 +18,7 @@ chainmcp gateway serve [--config <path>] [--transport <stdio|http>] [--port <num
 chainmcp gateway revisions [--config <path>] [--tenant <id>] [--contract <name>] [--json]
 chainmcp gateway activate --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
 chainmcp gateway rollback --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
+chainmcp gateway disable --contract <name> [--config <path>] [--tenant <id>] [--json]
 chainmcp dev [--config <path>] [--spec <path|url>] [--base-url <url>] [--allow-http] [--tenant <id>]
 chainmcp export [--config <path>] [--spec <path|url>] [--output <dir>] [--allow-http] [--force] [--check] [--require-contract] [--local-deps <path>] [--workspace-deps]
 chainmcp config explain [--config <path>] [--json]

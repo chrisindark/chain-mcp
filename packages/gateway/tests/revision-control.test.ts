@@ -3,6 +3,7 @@ import { MemoryStorageDriver } from "@chainmcp/storage";
 
 import {
   activateStoredRevision,
+  disableStoredRevision,
   GatewayError,
   KeyValueRevisionStore,
   rollbackStoredRevision,
@@ -261,6 +262,46 @@ describe("shared revision control", () => {
       }),
       "REVISION_NOT_FOUND",
     );
+  });
+
+  it("disables the active revision and clears the shared pointer", async () => {
+    const active = storedRevision({ status: "active" });
+    await store.putRevision(active);
+    await store.setActive({
+      tenantId: TENANT,
+      contractName: "petstore",
+      revisionId: active.revisionId,
+      updatedAt: 1,
+    });
+
+    const result = await disableStoredRevision(store, {
+      tenantId: TENANT,
+      contractName: "petstore",
+    });
+
+    expect(result.revision.revisionId).toBe(active.revisionId);
+    expect(result.revision.status).toBe("disabled");
+    expect(
+      (await store.getRevision(TENANT, "petstore", active.revisionId))?.status,
+    ).toBe("disabled");
+    expect(await store.getActive(TENANT, "petstore")).toBeNull();
+  });
+
+  it("rejects disabling a contract with no active pointer", async () => {
+    const candidate = storedRevision({ status: "candidate" });
+    await store.putRevision(candidate);
+
+    await expectGatewayError(
+      disableStoredRevision(store, {
+        tenantId: TENANT,
+        contractName: "petstore",
+      }),
+      "CONTRACT_NOT_FOUND",
+    );
+    expect(
+      (await store.getRevision(TENANT, "petstore", candidate.revisionId))
+        ?.status,
+    ).toBe("candidate");
   });
 
   it("propagates a store failure instead of reporting a partial success", async () => {

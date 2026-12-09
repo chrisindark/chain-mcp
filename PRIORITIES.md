@@ -524,6 +524,40 @@ roll back shared state, and boot publication reasserts the configured content.
 - Invalid revisions, collisions, and disabled registries fail with a stable
   error and exit code.
 
+### P1-8 — Let operators disable a contract from the shared registry
+
+**Status: done (2026-12-09).** Added `chainmcp gateway disable --contract <name>`
+for deployments with `revisionRegistry.enabled`. It requires an active pointer
+for that contract, records the active revision as `disabled`, and clears the
+shared active pointer, reusing `disableStoredRevision` in `@chainmcp/gateway`.
+The helper applies the same lifecycle semantics as `DynamicGateway.disableContract`
+and fails closed with `CONTRACT_NOT_FOUND` when the contract has no active
+revision. The command never reads or writes tool handlers or credentials.
+Tests cover the shared store transition, the missing-pointer failure, and the
+CLI JSON path.
+
+**Problem.** P1-7 taught operators to list, activate, and roll back a shared
+revision, but the registry can also be in a disabled state that only
+`DynamicGateway.disableContract` could create. An operator without an MCP client
+cannot deliberately disable a contract, even though `syncRevisions` already
+honors a cleared active pointer by deactivating the contract on every replica.
+
+**Do**
+
+- Add `chainmcp gateway disable --contract <name>`, requiring
+  `revisionRegistry.enabled` and a resolvable tenant.
+- Record the active revision as `disabled`, then clear the shared active pointer.
+- Fail closed when the contract has no active revision.
+- Write only discovery metadata and pointers; never persist handlers or
+  credentials.
+
+**Acceptance**
+
+- An operator can disable a shared contract without an MCP client, and running
+  replicas deactivate it on their next sync.
+- Disabling a contract with no active revision fails with a stable error and
+  exit code.
+
 ---
 
 ## P2 — Hardening and completeness

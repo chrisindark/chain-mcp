@@ -199,6 +199,7 @@ node packages/cli/dist/bin.js gateway serve               # Starts dynamic multi
 node packages/cli/dist/bin.js gateway revisions           # Lists shared gateway revisions and the active one
 node packages/cli/dist/bin.js gateway activate --contract <name> --revision <id>   # Activates a shared revision
 node packages/cli/dist/bin.js gateway rollback --contract <name> --revision <id>   # Rolls a contract back to an earlier revision
+node packages/cli/dist/bin.js gateway disable --contract <name>                  # Disables a contract in the shared registry
 node packages/cli/dist/bin.js export --output ./dist-srv --local-deps /path/to/chain-mcp  # Exports a portable standalone server
 node packages/cli/dist/bin.js eject --contract petstore --local-deps /path/to/chain-mcp   # Ejects a curated gateway contract to a standalone server
 node packages/cli/dist/bin.js doctor                      # Validates config and reports the auth posture
