@@ -99,10 +99,12 @@ analytics:
   openTelemetry:
     enabled: false
     serviceName: chainmcp
-    endpoint: http://localhost:4318/v1/traces
     tracing:
       enabled: false
       sampleRatio: 0.1
+    ingestion:
+      enabled: false
+      maxRequestBytes: 5242880
 ```
 
 The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `parseConfig`, `safeParseConfig`, `resolveConfigSecrets`, `redactConfigSecrets`, and wiring helpers. The supported sections are `version`, `name`, `contract`, `server`, `security`, `cache`, `storage`, `rateLimit`, `auth`, `logging`, `jsonNavigation`, `tokenMetrics`, `projection`, and `analytics`. Unknown keys are rejected with Zod `.strict()`.
@@ -154,7 +156,7 @@ The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `pars
 - **`logging`:** Configures structured logger levels (`debug`, `info`, `warn`, `error`, `silent`), output destination (`stdout`, `stderr`, `memory`), secret redaction keys, and body exclusion. Overridable via `CHAINMCP_LOG_LEVEL`. Wired into runtime options via `createLoggerFromConfig`.
 - **`jsonNavigation`:** Configures bounds for JSON exploration tools (`maxDepth`, `maxArrayItems`, `maxResultBytes`, `maxVisitedNodes`, `timeoutMs`). Mapped into `NavigationLimits` via `createNavigationLimitsFromConfig`.
   - **`handles`:** (default enabled) Result-handle registry. `json_create_handle` stores a document once and returns an opaque handle; navigation tools then accept `handle` instead of the inline `json` payload. Handles are tenant- and principal-scoped, opacity-preserving, TTL'd, and LRU-/byte-bounded. Sub-keys: `enabled` (default `true`), `maxPerPrincipal` (default `50`), `maxPerTenant` (default `250`), `maxTotal` (default `1,000`), `maxBytes` (per-document byte cap, default `1,000,000`), `maxTotalBytes` (default `8,000,000`), `ttlMs` (default `600,000`), `minBytes` (minimum size before the auto path mints a handle, default `0`). Unknown, expired, evicted, tampered, cross-tenant, and cross-principal handles fail with the stable `RESULT_HANDLE_EXPIRED` error; documents above the byte cap throw `ResultHandleTooLargeError`. Wired via `createHandleRegistryOptionsFromConfig`.
-- **`analytics`:** Configures usage and performance event tracking, rolling metrics aggregation retention, and OpenTelemetry integration. Under `openTelemetry`, optional `endpoint` specifies the OTLP trace/metrics destination URL, and `tracing` (`enabled`, `sampleRatio`) controls OpenTelemetry span generation and probabilistic sampling.
+- **`analytics`:** Configures usage and performance event tracking, rolling metrics aggregation retention, and OpenTelemetry integration. Under `openTelemetry`, `tracing` (`enabled`, `sampleRatio`) controls OpenTelemetry span generation and probabilistic sampling, while `ingestion` (`enabled`, `maxRequestBytes`, default 5 MiB) mounts the OTLP/HTTP ingestion sink on `/v1/traces` and `/v1/metrics`. No exporter endpoint is configured here: instrumentation emits through the global OpenTelemetry API and the deployment supplies its own SDK/exporter.
 - **Wiring Helpers:** `buildExecutorOptions(config, overrides)` maps allowlists, timeouts, response caps, and credentials into `@chainmcp/executor`. `buildRuntimeOptions(config, overrides, factoryOptions)` maps authorizers, rate limiters, loggers, metrics sinks, OpenTelemetry tracers (`ToolTracer`), and default timeouts into `@chainmcp/core`.
 
 ## 3. Environment variables

@@ -518,15 +518,18 @@ Use stable internal error codes, including:
 - `CONFIG_INVALID`
 - `CONTRACT_INVALID`
 - `TOOL_NOT_FOUND`
+- `TOOL_ALREADY_REGISTERED`
 - `INPUT_INVALID`
 - `INPUT_TOO_LARGE`
 - `AUTH_REQUIRED`
 - `AUTH_FORBIDDEN`
+- `TENANT_REQUIRED`
 - `RATE_LIMITED`
+- `OUTPUT_POLICY_VIOLATION`
+- `OUTPUT_LIMIT_EXCEEDED`
+- `CANCELLED`
 - `UPSTREAM_TIMEOUT`
 - `UPSTREAM_FAILURE`
-- `RESPONSE_TOO_LARGE`
-- `POLICY_DENIED`
 
 Expose safe messages to clients. Keep stack traces and sensitive diagnostics in protected logs.
 

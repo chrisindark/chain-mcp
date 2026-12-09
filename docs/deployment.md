@@ -187,7 +187,7 @@ security:
 
 - **Fail-Closed:** If `allowedUpstreamHosts` is empty or omitted, outbound requests are unconditionally blocked.
 - **Strict Host Syntax:** Wildcards, ports, schemes, paths, and user credentials in hostnames are rejected at configuration parse time.
-- **SSRF Defense:** All DNS resolutions are pinned. Resolved IP addresses in private (RFC 1918), loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`), multicast, documentation, or cloud metadata ranges (`169.254.169.254`) fail closed with `SSRF_BLOCKED`.
+- **SSRF Defense:** All DNS resolutions are pinned. Resolved IP addresses in private (RFC 1918), loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`), multicast, documentation, or cloud metadata ranges (`169.254.169.254`) fail closed; the tool call surfaces as `UPSTREAM_FAILURE`, and the destination-policy reason stays in server-side diagnostics.
 - **Redirect Revalidation:** Redirects are only followed if they remain on the exact same host, protocol, and port.
 
 ### HTTP Deployment & Reverse-Proxy Guidance

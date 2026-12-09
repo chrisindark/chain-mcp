@@ -4,23 +4,24 @@ This document defines the public package contracts for the ChainMcp monorepo. To
 
 ## Package Index
 
-| Package                         | Purpose                                                                              | Detailed Reference                                                   |
-| :------------------------------ | :----------------------------------------------------------------------------------- | :------------------------------------------------------------------- |
-| **`@chainmcp/core`**            | Core runtime interfaces (`ToolContext`, `Principal`, `Tokenizer`, cache interfaces). | [`packages/core/API.md`](packages/core/API.md)                       |
-| **`@chainmcp/compiler`**        | OpenAPI 3.0/3.1 contract compiler (`compileOpenApi`).                                | [`packages/compiler/API.md`](packages/compiler/API.md)               |
-| **`@chainmcp/executor`**        | Upstream HTTP executor and streaming transport.                                      | [`packages/executor/API.md`](packages/executor/API.md)               |
-| **`@chainmcp/cache-redis`**     | Distributed Redis cache adapter with versioned keys.                                 | [`packages/cache-redis/API.md`](packages/cache-redis/API.md)         |
-| **`@chainmcp/auth`**            | Inbound authentication verifiers and operation scope checks.                         | [`packages/auth/API.md`](packages/auth/API.md)                       |
-| **`@chainmcp/rate-limit`**      | Sliding-window and in-memory rate limiting.                                          | [`packages/rate-limit/API.md`](packages/rate-limit/API.md)           |
-| **`@chainmcp/json-navigation`** | Bounded JSON navigation and traversal tools.                                         | [`packages/json-navigation/API.md`](packages/json-navigation/API.md) |
-| **`@chainmcp/analytics`**       | Structured telemetry, logging, and metrics sinks.                                    | [`packages/analytics/API.md`](packages/analytics/API.md)             |
-| **`@chainmcp/config`**          | Configuration loading, schema validation, and secret resolution.                     | [`packages/config/API.md`](packages/config/API.md)                   |
-| **`@chainmcp/authoring`**       | Code-first TypeScript MCP tool authoring (`defineTool`).                             | [`packages/authoring/API.md`](packages/authoring/API.md)             |
-| **`@chainmcp/declarative`**     | Declarative JSON/YAML HTTP tool descriptors.                                         | [`packages/declarative/API.md`](packages/declarative/API.md)         |
-| **`@chainmcp/admin`**           | Self-hosted declarative admin surface and revision stores.                           | [`packages/admin/API.md`](packages/admin/API.md)                     |
-| **`@chainmcp/server`**          | Stdio and HTTP SSE transport runtime.                                                | [`packages/server/API.md`](packages/server/API.md)                   |
-| **`@chainmcp/cli`**             | Developer CLI commands (`init`, `build`, `serve`, `export`).                         | [`packages/cli/API.md`](packages/cli/API.md)                         |
-| **`@chainmcp/gateway`**         | Dynamic multi-tenant runtime gateway (`DynamicGateway`).                             | [`packages/gateway/API.md`](packages/gateway/API.md)                 |
+| Package                         | Purpose                                                                                                                         | Detailed Reference                                                   |
+| :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------- |
+| **`@chainmcp/core`**            | Core runtime interfaces (`ToolContext`, `Principal`, `Tokenizer`, cache interfaces).                                            | [`packages/core/API.md`](packages/core/API.md)                       |
+| **`@chainmcp/compiler`**        | OpenAPI 3.0/3.1 contract compiler (`compileOpenApi`).                                                                           | [`packages/compiler/API.md`](packages/compiler/API.md)               |
+| **`@chainmcp/executor`**        | Upstream HTTP executor and streaming transport.                                                                                 | [`packages/executor/API.md`](packages/executor/API.md)               |
+| **`@chainmcp/cache-redis`**     | Distributed Redis cache adapter with versioned keys.                                                                            | [`packages/cache-redis/API.md`](packages/cache-redis/API.md)         |
+| **`@chainmcp/auth`**            | Inbound authentication verifiers and operation scope checks.                                                                    | [`packages/auth/API.md`](packages/auth/API.md)                       |
+| **`@chainmcp/rate-limit`**      | Sliding-window and in-memory rate limiting.                                                                                     | [`packages/rate-limit/API.md`](packages/rate-limit/API.md)           |
+| **`@chainmcp/json-navigation`** | Bounded JSON navigation and traversal tools.                                                                                    | [`packages/json-navigation/API.md`](packages/json-navigation/API.md) |
+| **`@chainmcp/analytics`**       | Structured telemetry, logging, and metrics sinks.                                                                               | [`packages/analytics/API.md`](packages/analytics/API.md)             |
+| **`@chainmcp/config`**          | Configuration loading, schema validation, and secret resolution.                                                                | [`packages/config/API.md`](packages/config/API.md)                   |
+| **`@chainmcp/authoring`**       | Code-first TypeScript MCP tool authoring (`defineTool`).                                                                        | [`packages/authoring/API.md`](packages/authoring/API.md)             |
+| **`@chainmcp/declarative`**     | Declarative JSON/YAML HTTP tool descriptors.                                                                                    | [`packages/declarative/API.md`](packages/declarative/API.md)         |
+| **`@chainmcp/admin`**           | Self-hosted declarative admin surface and revision stores.                                                                      | [`packages/admin/API.md`](packages/admin/API.md)                     |
+| **`@chainmcp/server`**          | Stdio and HTTP SSE transport runtime.                                                                                           | [`packages/server/API.md`](packages/server/API.md)                   |
+| **`@chainmcp/storage`**         | Key-value, blob, and telemetry persistence drivers (memory, SQLite, PostgreSQL).                                                | [`packages/storage/API.md`](packages/storage/API.md)                 |
+| **`@chainmcp/cli`**             | Developer CLI (`init`, `build`, `diff`, `serve`, `gateway`, `export`, `eject`, `studio`, `proposals`, `diagnostics`, `doctor`). | [`packages/cli/API.md`](packages/cli/API.md)                         |
+| **`@chainmcp/gateway`**         | Dynamic multi-tenant runtime gateway (`DynamicGateway`).                                                                        | [`packages/gateway/API.md`](packages/gateway/API.md)                 |
 
 ---
 
@@ -41,20 +42,30 @@ When launching HTTP transports via `serveHttp`, the following security configura
 
 ## Error Codes
 
-The runtime standardizes error codes across all packages:
+The runtime standardizes error codes across all packages. These are the exact values of the `RuntimeErrorCode` union in `@chainmcp/core`:
 
-- `UNAUTHENTICATED`: Missing or invalid inbound identity.
-- `PERMISSION_DENIED`: Inbound principal lacks required scope.
+- `TOOL_NOT_FOUND`: The tool is not registered for the caller's tenant.
+- `TOOL_ALREADY_REGISTERED`: A definition with the same name exists.
+- `CONFIG_INVALID`: Configuration or wiring rejected the invocation.
+- `CONTRACT_INVALID`: The tool definition or contract is invalid.
+- `INPUT_INVALID`: Tool arguments failed schema validation.
+- `INPUT_TOO_LARGE`: Tool arguments exceeded `server.maxToolInputBytes`.
+- `AUTH_REQUIRED`: Missing inbound identity or tenant context.
+- `AUTH_FORBIDDEN`: Inbound principal lacks the required scope.
+- `TENANT_REQUIRED`: The invocation has no tenant context.
 - `RATE_LIMITED`: Request exceeded concurrency or rate limits.
-- `UPSTREAM_TIMEOUT`: Upstream service failed to answer within timeout.
+- `OUTPUT_POLICY_VIOLATION`: Tool output was rejected by policy.
+- `OUTPUT_LIMIT_EXCEEDED`: Tool output exceeded its per-tool `output` byte or token budget.
 - `CANCELLED`: Cooperative cancellation aborted by caller.
-- `PAYLOAD_TOO_LARGE`: Request payload exceeded `maxRequestBytes`.
-- `INVALID_ARGUMENT`: Tool arguments failed schema validation.
+- `UPSTREAM_TIMEOUT`: Upstream service failed to answer within timeout.
+- `UPSTREAM_FAILURE`: Upstream call failed, including every destination-policy/SSRF rejection.
+
+HTTP transport rejections happen before MCP dispatch and are not JSON-RPC error codes: an oversized body (`maxRequestBytes`) returns `413 Payload Too Large`, and a missing or invalid inbound token returns `401 Unauthorized`.
 
 ---
 
 ## Compatibility
 
-- **Node.js**: >= 20.0.0
+- **Node.js**: >= 22.13.0 (see `docs/supported-versions.md`)
 - **TypeScript**: Strict ESM mode required across all packages.
 - **Model Context Protocol**: MCP SDK v1.x / v2.x compliant.

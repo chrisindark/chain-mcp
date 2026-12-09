@@ -233,9 +233,9 @@ Public-facing errors use stable codes such as:
 - `RATE_LIMITED`
 - `OUTPUT_POLICY_VIOLATION`
 - `OUTPUT_LIMIT_EXCEEDED`
+- `CANCELLED`
 - `UPSTREAM_TIMEOUT`
 - `UPSTREAM_FAILURE`
-- `RESPONSE_TOO_LARGE`
-- `POLICY_DENIED`
+- `TENANT_REQUIRED`
 
 Never expose stack traces or credential values to MCP clients.

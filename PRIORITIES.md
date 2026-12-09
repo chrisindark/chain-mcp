@@ -560,6 +560,40 @@ honors a cleared active pointer by deactivating the contract on every replica.
 
 ---
 
+### P1-9 — Make the pre-1.0 documentation match the shipped code
+
+**Status: done (2026-12-09).** A 1.0 readiness audit compared documented
+commands, flags, environment variables, error codes, configuration keys, file
+paths, and package exports against the tree. The code was already the
+authority; the following documentation claims were false and are corrected:
+
+- `API_REFERENCE.md` listed error codes that do not exist (`UNAUTHENTICATED`,
+  `PERMISSION_DENIED`, `PAYLOAD_TOO_LARGE`, `INVALID_ARGUMENT`). It now lists
+  the exact `RuntimeErrorCode` union and states that HTTP 413/401 rejections
+  happen before MCP dispatch and are not JSON-RPC codes.
+- `ARCHITECTURE.md` and `packages/config/API.md` listed `RESPONSE_TOO_LARGE`
+  and `POLICY_DENIED`, neither of which is emitted; they now match the union.
+- `API_REFERENCE.md` claimed Node.js `>= 20.0.0`; the repository, every
+  package engine, and `docs/supported-versions.md` require `>= 22.13`.
+- `API_REFERENCE.md` omitted `@chainmcp/storage` from the package index and
+  described the CLI with only four of its commands.
+- `CONFIGURATION.md` and `docs/analytics.md` configured
+  `analytics.openTelemetry.endpoint`, which was removed in P2-2 and is rejected
+  by the strict schema; both now document `openTelemetry.ingestion` instead.
+- `docs/deployment.md` said SSRF rejections surface as `SSRF_BLOCKED`; the
+  executor maps every `DestinationPolicyError` to `UPSTREAM_FAILURE` and keeps
+  the reason in server-side diagnostics.
+- `README.md` said `0.8.0` was published to npm. The registry's latest release
+  is `0.6.0`; the README now says so and points current-tree users at the
+  local-clone quick start.
+
+Documented CLI commands and flags, `CHAINMCP_*` variables, config keys in
+other examples, npm scripts, and relative file paths were checked and resolve
+to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
+(docs only); no runtime behavior changes.
+
+---
+
 ## P2 — Hardening and completeness
 
 ### P2-0 — Make CI report the truth and stop failing on toolchain drift
