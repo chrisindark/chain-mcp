@@ -228,6 +228,15 @@
       "testNeedle": "converges revision activation, rollback, and disable across replicas"
     },
     {
+      "id": "gateway-revision-control",
+      "doc": "docs/dynamic-gateway.md",
+      "claim": "Operators can inspect and change that state",
+      "source": "packages/cli/src/commands/gateway-revisions.ts",
+      "export": "gatewayRevisionCommand",
+      "test": "packages/cli/tests/gateway-revisions.test.ts",
+      "testNeedle": "activates and rolls back a shared revision"
+    },
+    {
       "id": "postgres-schema-migrations",
       "doc": "docs/high-availability.md",
       "claim": "The schema is versioned.",

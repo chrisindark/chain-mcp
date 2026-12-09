@@ -283,7 +283,8 @@ pending versions, the rest wait (up to 30 seconds) and then re-read the ledger.
    replacement still republishes its own handlers and reasserts the deployed
    content. A client may see `tools/list_changed` during each step.
 
-A rollback or disable performed through one replica's `DynamicGateway` reaches
+A rollback or disable performed through one replica's `DynamicGateway`, or
+through `chainmcp gateway activate|rollback` against the shared store, reaches
 the others on the next sync interval. To make that durable across replica
 replacement, also roll back the deployed contract configuration; a boot
 publication re-activates the content it was given.

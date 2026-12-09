@@ -223,6 +223,16 @@ export class KeyValueRevisionStore implements RevisionStore {
   constructor(options: KeyValueRevisionStoreOptions);
 }
 
+export function activateStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionTransitionOptions,
+): Promise<StoredRevisionTransitionResult>;
+
+export function rollbackStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionTransitionOptions,
+): Promise<StoredRevisionTransitionResult>;
+
 export class DynamicGateway implements ToolRuntime {
   readonly tenantMode: "multi-tenant";
   constructor(options?: DynamicGatewayOptions);

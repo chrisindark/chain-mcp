@@ -240,6 +240,26 @@ export interface GatewayServeResult {
   closed: Promise<void>;
 }
 
+export interface GatewayRevisionCommandOptions {
+  action?: "list" | "activate" | "rollback" | undefined;
+  config?: string | undefined;
+  tenantId?: string | undefined;
+  contract?: string | undefined;
+  revisionId?: string | undefined;
+  json?: boolean | undefined;
+  cwd?: string | undefined;
+  io?: CliIo | undefined;
+}
+
+export interface GatewayRevisionCommandResult {
+  readonly ok: boolean;
+  readonly action: string;
+  readonly tenantId?: string | undefined;
+  readonly revisions?: readonly unknown[] | undefined;
+  readonly revision?: unknown | undefined;
+  readonly error?: string | undefined;
+}
+
 export interface DevOptions {
   config?: string | undefined;
   spec?: string | undefined;

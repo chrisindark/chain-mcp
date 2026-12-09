@@ -14,6 +14,7 @@ import { agentServerCommand } from "./commands/agent-server.js";
 import { diagnosticsCommand } from "./commands/diagnostics.js";
 import { proposalsCommand } from "./commands/proposals.js";
 import { gatewayServeCommand } from "./commands/gateway-serve.js";
+import { gatewayRevisionCommand } from "./commands/gateway-revisions.js";
 import { initCommand } from "./commands/init.js";
 import { serveCommand } from "./commands/serve.js";
 import { validateCommand } from "./commands/validate.js";
@@ -107,6 +108,13 @@ Command options:
     --path <string>      HTTP base endpoint path (default: /mcp)
     --tenant <id>        Tenant identifier for context (default: unset)
     --allow-unauthenticated-http Explicitly allow unauthenticated HTTP on non-loopback hosts
+
+  gateway revisions|activate|rollback:
+    --config <path>      Path to gateway.config.yaml with revisionRegistry.enabled
+    --tenant <id>        Tenant identifier (defaults to config tenant)
+    --contract <name>    Contract name (required for activate and rollback)
+    --revision <id>      Target revision ID (required for activate and rollback)
+    --json               Emit revision state as JSON
 
   export:
     --config <path>      Path to chainmcp.config.yaml
@@ -236,6 +244,7 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
       "no-require-approval": { type: "boolean" },
       comment: { type: "string" },
       reason: { type: "string" },
+      revision: { type: "string" },
     },
     allowPositionals: true,
     strict: false,
@@ -703,8 +712,33 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
         }
       }
 
+      if (
+        subCommand === "revisions" ||
+        subCommand === "activate" ||
+        subCommand === "rollback"
+      ) {
+        const result = await gatewayRevisionCommand({
+          action: subCommand === "revisions" ? "list" : subCommand,
+          ...(asString(values.config) !== undefined
+            ? { config: asString(values.config) }
+            : {}),
+          ...(asString(values.tenant) !== undefined
+            ? { tenantId: asString(values.tenant) }
+            : {}),
+          ...(asString(values.contract) !== undefined
+            ? { contract: asString(values.contract) }
+            : {}),
+          ...(asString(values.revision) !== undefined
+            ? { revisionId: asString(values.revision) }
+            : {}),
+          json: values.json === true,
+          ...(io !== undefined ? { io } : {}),
+        });
+        return result.ok ? 0 : 1;
+      }
+
       errLog(
-        `Unknown gateway subcommand: '${subCommand}'. Expected 'chainmcp gateway serve'.`,
+        `Unknown gateway subcommand: '${subCommand}'. Expected 'chainmcp gateway serve', 'chainmcp gateway revisions', 'chainmcp gateway activate', or 'chainmcp gateway rollback'.`,
       );
       return 1;
     }

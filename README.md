@@ -196,6 +196,9 @@ node packages/cli/dist/bin.js serve                       # Starts the local MCP
 node packages/cli/dist/bin.js serve --transport http --port 3333 # Serves Streamable HTTP / SSE endpoint
 node packages/cli/dist/bin.js dev                         # Fast authoring loop; loads dist/tools.js or src/tools.ts
 node packages/cli/dist/bin.js gateway serve               # Starts dynamic multi-contract gateway server
+node packages/cli/dist/bin.js gateway revisions           # Lists shared gateway revisions and the active one
+node packages/cli/dist/bin.js gateway activate --contract <name> --revision <id>   # Activates a shared revision
+node packages/cli/dist/bin.js gateway rollback --contract <name> --revision <id>   # Rolls a contract back to an earlier revision
 node packages/cli/dist/bin.js export --output ./dist-srv --local-deps /path/to/chain-mcp  # Exports a portable standalone server
 node packages/cli/dist/bin.js eject --contract petstore --local-deps /path/to/chain-mcp   # Ejects a curated gateway contract to a standalone server
 node packages/cli/dist/bin.js doctor                      # Validates config and reports the auth posture

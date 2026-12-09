@@ -73,6 +73,7 @@ export { diffCommand } from "./commands/diff.js";
 export { devCommand } from "./commands/dev.js";
 export { serveCommand } from "./commands/serve.js";
 export { gatewayServeCommand } from "./commands/gateway-serve.js";
+export { gatewayRevisionCommand } from "./commands/gateway-revisions.js";
 export { exportCommand } from "./commands/export.js";
 export { ejectCommand } from "./commands/eject.js";
 export { agentServerCommand } from "./commands/agent-server.js";

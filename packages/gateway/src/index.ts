@@ -16,6 +16,12 @@ export {
   type KeyValueRevisionStoreOptions,
 } from "./revision-store.js";
 export {
+  activateStoredRevision,
+  rollbackStoredRevision,
+  type StoredRevisionTransitionOptions,
+  type StoredRevisionTransitionResult,
+} from "./revision-control.js";
+export {
   GatewayError,
   type ActiveRevisionPointer,
   type ContractAuthConfig,

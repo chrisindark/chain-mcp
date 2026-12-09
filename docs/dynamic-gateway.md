@@ -74,6 +74,35 @@ chainmcp gateway serve --config gateway.config.yaml
 chainmcp gateway serve --config gateway.config.yaml --transport http --port 3333
 ```
 
+### Operator revision control
+
+When `revisionRegistry.enabled` is true, a shared store is authoritative for
+revision history and activation. Operators can inspect and change that state
+without an MCP client:
+
+```bash
+# List revisions for the tenant (the active one is marked with *)
+chainmcp gateway revisions --config gateway.config.yaml --tenant tenant-crm
+
+# Activate a revision that every replica has already published
+chainmcp gateway activate --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers --revision rev_0123456789abcdef
+
+# Roll back to an earlier revision
+chainmcp gateway rollback --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers --revision rev_fedcba9876543210
+```
+
+These commands write the same lifecycle records and active pointer as
+`DynamicGateway`; running replicas apply the change on their next
+`revisionRegistry.syncIntervalMs` tick. They never persist handlers or
+credentials, and they fail closed on an unknown revision, a tool-name
+collision with another active contract, a missing tenant, or a registry that is
+not enabled. A revision that a replica has not published locally is reported as
+`missing` by that replica rather than being served, so roll every replica to
+the revision's content before activating it. Add `--json` for machine-readable
+output.
+
 ### Example `gateway.config.yaml`
 
 ```yaml

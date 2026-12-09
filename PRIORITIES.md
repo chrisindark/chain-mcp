@@ -484,6 +484,46 @@ project path, and `examples/code-first/src/server.ts` had the same
 fragile guard and is fixed identically. Additive; no other runtime
 behavior changes.
 
+### P1-7 — Give operators a first-class gateway revision command
+
+**Status: done (2026-12-09).** Added `chainmcp gateway revisions|activate|rollback`
+for deployments with `revisionRegistry.enabled`. The command reads the shared
+`KeyValueRevisionStore`, resolves the tenant from `--tenant` or the gateway
+configuration, and lists records with their active pointer. `activate` and
+`rollback` reuse `activateStoredRevision`/`rollbackStoredRevision` in
+`@chainmcp/gateway`, which apply the same lifecycle statuses and tool-name
+collision checks as `ContractRegistry`, then write the shared active pointer
+that replicas reconcile on their next sync. The command fails closed on
+unknown revisions, cross-contract tool collisions, a missing tenant, and a
+disabled registry. It never reads or writes tool handlers or credentials,
+which remain process-local. Tests cover activation, rollback, idempotent
+activation, collisions, tenant isolation, and the CLI JSON/terminal paths.
+
+**Problem.** ADR 0037 persists revision history and active pointers, but the
+only way to change the active revision is to call `DynamicGateway` through a
+running replica, the admin API, or the Meta-MCP server. An operator with only
+the repository and the gateway configuration cannot deliberately activate or
+roll back shared state, and boot publication reasserts the configured content.
+
+**Do**
+
+- Add `chainmcp gateway revisions` to list shared revisions and the active one.
+- Add `chainmcp gateway activate --contract <name> --revision <id>` and
+  `chainmcp gateway rollback --contract <name> --revision <id>`.
+- Require `revisionRegistry.enabled`, resolve the tenant explicitly, and fail
+  closed on invalid states or tool-name collisions.
+- Write only discovery metadata and the active pointer; never persist handlers
+  or credentials.
+
+**Acceptance**
+
+- An operator can list, activate, and roll back a shared revision without an
+  MCP client.
+- Activation and rollback converge on running replicas through the existing
+  sync path.
+- Invalid revisions, collisions, and disabled registries fail with a stable
+  error and exit code.
+
 ---
 
 ## P2 — Hardening and completeness
