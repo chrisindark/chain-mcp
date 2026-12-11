@@ -3,9 +3,11 @@ import type { ToolDefinition } from "@chainmcp/core";
 import { MemoryStorageDriver, type KeyValueStore } from "@chainmcp/storage";
 
 import {
+  disableStoredRevision,
   DynamicGateway,
   GatewayError,
   KeyValueRevisionStore,
+  rollbackStoredRevision,
   type StoredContractRevision,
 } from "../src/index.js";
 
@@ -290,6 +292,96 @@ describe("DynamicGateway shared revision registry", () => {
       second.getRegistry().getActiveRevision(TENANT, "petstore"),
     ).toBeUndefined();
     expect(second.listTools(context)).toHaveLength(0);
+
+    await first.close();
+    await second.close();
+  });
+
+  it("converges on pointers written by an out-of-band operator", async () => {
+    const first = newGateway();
+    const second = newGateway();
+    const policy = {
+      baseUrl: "https://api.example.com",
+      allowedHosts: ["api.example.com"],
+    };
+    const context = {
+      requestId: "request-1",
+      tenantId: TENANT,
+      principal: { id: "user-1", scopes: [] },
+    };
+
+    const firstV1 = await first.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV1", "first")],
+      destinationPolicy: policy,
+    });
+    await second.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV1", "second")],
+      destinationPolicy: policy,
+    });
+    await first.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV2", "first")],
+      destinationPolicy: policy,
+    });
+    await second.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV2", "second")],
+      destinationPolicy: policy,
+    });
+
+    // The CLI writes through its own store handle with no gateway in the
+    // process, so no replica learns about the change until it syncs.
+    const operator = new KeyValueRevisionStore({ store: kv });
+    await rollbackStoredRevision(operator, {
+      tenantId: TENANT,
+      contractName: "petstore",
+      revisionId: firstV1.revisionId,
+    });
+
+    for (const replica of [first, second]) {
+      const sync = await replica.syncRevisions();
+      expect(sync.errors).toEqual([]);
+      expect(sync.activated).toEqual([
+        {
+          tenantId: TENANT,
+          contractName: "petstore",
+          revisionId: firstV1.revisionId,
+        },
+      ]);
+      expect(
+        replica.getRegistry().getActiveRevision(TENANT, "petstore")?.revisionId,
+      ).toBe(firstV1.revisionId);
+      expect(replica.listTools(context).map((entry) => entry.name)).toEqual([
+        "getPetV1",
+      ]);
+    }
+
+    await disableStoredRevision(operator, {
+      tenantId: TENANT,
+      contractName: "petstore",
+    });
+
+    for (const replica of [first, second]) {
+      const sync = await replica.syncRevisions();
+      expect(sync.errors).toEqual([]);
+      expect(sync.deactivated).toEqual([
+        {
+          tenantId: TENANT,
+          contractName: "petstore",
+          revisionId: firstV1.revisionId,
+        },
+      ]);
+      expect(
+        replica.getRegistry().getActiveRevision(TENANT, "petstore"),
+      ).toBeUndefined();
+      expect(replica.listTools(context)).toHaveLength(0);
+    }
 
     await first.close();
     await second.close();
