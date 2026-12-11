@@ -10,7 +10,7 @@ The implementation is provided by `@chainmcp/gateway`.
 
 Each `ContractRevision` contains:
 
-- **`revisionId`:** Immutable, deterministic digest-based identifier (e.g. `rev_<hash>`).
+- **`revisionId`:** Immutable digest-based identifier (e.g. `rev_<hash>`). Derived per process by default; with `revisionIds: content` it is derived from the revision content and policy, so independent replicas agree on it (ADR 0035).
 - **`contractName`:** Contract name (1-64 alphanumeric characters, underscores, or hyphens).
 - **`tenantId`:** Tenant that owns and is authorized to access the revision.
 - **`sourceHash`:** SHA-256 integrity hash of the raw contract source or tool definitions.
@@ -33,7 +33,10 @@ Each `ContractRevision` contains:
    - A candidate `ContractRevision` is stored in the `ContractRegistry`.
 2. **Audit Event Emission:**
    - A redacted `contract_published` audit event is emitted to the configured `GatewayAuditSink`.
-3. **Atomic Activation:**
+3. **Shared Registry Persistence (opt-in):**
+   - When a `revisionStore` is configured, the candidate record is written to the shared store before activation. The record contains revision identity, tool summaries, destination policy, required scopes, limits, and metadata — never handlers, upstream credentials, tool arguments, or results.
+   - Activation, rollback, and disable update the stored lifecycle status and the active pointer. A store failure fails the operation instead of silently diverging.
+4. **Atomic Activation:**
    - When activated (default `autoActivate: true`), the revision status becomes `"active"`.
    - Any prior active revision for that contract becomes `"superseded"`.
    - The gateway constructs a new `InMemoryToolRuntime` snapshot with all currently active tools across all tenants, and atomically updates `this.activeRuntime = nextRuntime`.
@@ -71,6 +74,39 @@ chainmcp gateway serve --config gateway.config.yaml
 chainmcp gateway serve --config gateway.config.yaml --transport http --port 3333
 ```
 
+### Operator revision control
+
+When `revisionRegistry.enabled` is true, a shared store is authoritative for
+revision history and activation. Operators can inspect and change that state
+without an MCP client:
+
+```bash
+# List revisions for the tenant (the active one is marked with *)
+chainmcp gateway revisions --config gateway.config.yaml --tenant tenant-crm
+
+# Activate a revision that every replica has already published
+chainmcp gateway activate --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers --revision rev_0123456789abcdef
+
+# Roll back to an earlier revision
+chainmcp gateway rollback --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers --revision rev_fedcba9876543210
+
+# Disable the active contract and clear the shared active pointer
+chainmcp gateway disable --config gateway.config.yaml --tenant tenant-crm \
+  --contract customers
+```
+
+These commands write the same lifecycle records and active pointer as
+`DynamicGateway`; running replicas apply the change on their next
+`revisionRegistry.syncIntervalMs` tick. They never persist handlers or
+credentials, and they fail closed on an unknown revision, a tool-name
+collision with another active contract, a contract with no active revision to
+disable, a missing tenant, or a registry that is not enabled. A revision that a replica has not published locally is reported as
+`missing` by that replica rather than being served, so roll every replica to
+the revision's content before activating it. Add `--json` for machine-readable
+output.
+
 ### Example `gateway.config.yaml`
 
 ```yaml
@@ -82,6 +118,14 @@ server:
   host: 0.0.0.0
   port: 3333
   path: /mcp
+revisionIds: content # Optional: "process" (default) or "content"
+storage: # Required when revisionRegistry.enabled is true
+  enabled: true
+  driver: postgres
+  url: ${CHAINMCP_DATABASE_URL}
+revisionRegistry: # Optional shared revision records and activation state
+  enabled: true
+  syncIntervalMs: 5000
 contracts:
   - name: customers
     tenantId: tenant-crm
@@ -94,6 +138,72 @@ contracts:
       requiredScopes:
         - crm:read
 ```
+
+## Revision identity across replicas
+
+By default (`revisionIds: "process"`) a revision ID combines a timestamp with a
+per-registry counter, so every publication is unique to the process that made
+it. That is correct for a single instance, but two replicas that publish the
+same contract independently get different IDs, and because cache keys include
+`contractRevision`, they cannot reuse each other's cached results.
+
+Set `revisionIds: content` (config) or `new DynamicGateway({ revisionIds:
+"content" })` (programmatic) on every replica of a multi-replica deployment.
+The ID then hashes the tenant, contract, source hash, sorted tool names,
+destination policy, required scopes, and limits. Identical content derives the
+same ID everywhere, so shared caches line up, and republishing unchanged
+content is idempotent: it returns the existing revision, its original
+`createdAt` and metadata, and does not append a duplicate history entry.
+
+Cache reuse assumes identical content means identical behavior. Manually
+supplied tools with the same name, description, and schema but different
+handler code derive the same ID. Content addressing aligns identities; it does
+not replicate revisions. See ADR 0035.
+
+## Shared revision registry
+
+To share revision history and activation state across replicas, configure a
+`RevisionStore` programmatically or enable `revisionRegistry` in the gateway
+configuration (ADR 0037):
+
+```yaml
+revisionIds: content
+storage:
+  enabled: true
+  driver: postgres
+  url: ${CHAINMCP_DATABASE_URL}
+revisionRegistry:
+  enabled: true
+  namespace: chainmcp_contract_revisions
+  syncIntervalMs: 5000
+```
+
+```ts
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
+
+const gateway = new DynamicGateway({
+  revisionIds: "content",
+  revisionStore: new KeyValueRevisionStore({
+    store: storageDriver.getKeyValueStore("chainmcp_contract_revisions"),
+  }),
+  revisionSyncIntervalMs: 5_000, // 0 disables polling
+});
+
+// Manual reconciliation, e.g. from an admin endpoint.
+const result = await gateway.syncRevisions();
+// { activated, deactivated, missing, errors }
+```
+
+Each replica still compiles and registers its own executable tools. The store
+holds revision records and one active pointer per contract. `syncRevisions()`
+activates a shared revision that is materialized locally, disables a contract
+the shared store disabled, and reports revisions this replica never published
+under `missing`. Enabling a store without `revisionIds: content` fails fast.
+
+Publication is an explicit desired-state action: a replica that republishes its
+configured contracts re-activates that content, even if another replica had
+rolled it back. See [`docs/high-availability.md`](./high-availability.md) for
+the operational runbook.
 
 ## Programmatic usage
 

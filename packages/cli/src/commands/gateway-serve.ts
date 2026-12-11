@@ -16,6 +16,7 @@ import {
   createLoggerFromConfig,
   createRateLimiterFromConfig,
   createSimpleRedisClient,
+  createStorageDriverFromConfig,
   loadTokenizerFromConfig,
   logRateLimiterStartup,
   parseGatewayConfig,
@@ -29,8 +30,9 @@ import {
   type RuntimeCacheOptions,
   RuntimeError,
 } from "@chainmcp/core";
-import { DynamicGateway } from "@chainmcp/gateway";
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
 import { createInboundVerifier, serveHttp, serveStdio } from "@chainmcp/server";
+import type { StorageDriver } from "@chainmcp/storage";
 
 import type { GatewayServeOptions, GatewayServeResult } from "../types.js";
 
@@ -197,7 +199,26 @@ export async function gatewayServeCommand(
     });
   }
 
-  // 7. Dynamic Gateway instantiation
+  // 7. Shared revision registry (opt-in)
+  let revisionStorage: StorageDriver | undefined;
+  let revisionStore: KeyValueRevisionStore | undefined;
+  if (config.revisionRegistry.enabled) {
+    revisionStorage = createStorageDriverFromConfig(config.storage);
+    if (!revisionStorage) {
+      throw new Error(
+        "revisionRegistry.enabled requires storage.enabled: true in the gateway configuration.",
+      );
+    }
+    await revisionStorage.init();
+    revisionStore = new KeyValueRevisionStore({
+      store: revisionStorage.getKeyValueStore(
+        config.revisionRegistry.namespace,
+      ),
+      close: () => revisionStorage?.close() ?? Promise.resolve(),
+    });
+  }
+
+  // 8. Dynamic Gateway instantiation
   const gateway = new DynamicGateway({
     authorizer,
     ...(rateLimiter !== undefined ? { rateLimiter } : {}),
@@ -207,32 +228,42 @@ export async function gatewayServeCommand(
     ...(logger !== undefined ? { logger } : {}),
     ...(metrics !== undefined ? { metrics } : {}),
     ...(tracer !== undefined ? { tracer } : {}),
+    revisionIds: config.revisionIds,
     defaultTimeoutMs: config.server.requestTimeoutMs,
+    ...(revisionStore !== undefined ? { revisionStore } : {}),
+    ...(revisionStore !== undefined
+      ? { revisionSyncIntervalMs: config.revisionRegistry.syncIntervalMs }
+      : {}),
   });
 
-  // 8. Publish and compile each configured contract
+  // 9. Publish and compile each configured contract
   let totalToolCount = 0;
-  for (const contract of config.contracts) {
-    const specPath = path.resolve(configDir, contract.spec);
-    if (!(await pathExists(specPath))) {
-      throw new Error(
-        `OpenAPI specification file not found for contract '${contract.name}': ${specPath}`,
-      );
+  try {
+    for (const contract of config.contracts) {
+      const specPath = path.resolve(configDir, contract.spec);
+      if (!(await pathExists(specPath))) {
+        throw new Error(
+          `OpenAPI specification file not found for contract '${contract.name}': ${specPath}`,
+        );
+      }
+      const specContent = await readFile(specPath, "utf8");
+      const revision = await gateway.publishContract({
+        tenantId: contract.tenantId,
+        contractName: contract.name,
+        source: specContent,
+        destinationPolicy: contract.destination,
+        ...(contract.auth !== undefined ? { authConfig: contract.auth } : {}),
+        ...(contract.limits !== undefined ? { limits: contract.limits } : {}),
+        ...(contract.metadata !== undefined
+          ? { metadata: contract.metadata }
+          : {}),
+        autoActivate: contract.autoActivate,
+      });
+      totalToolCount += revision.tools.length;
     }
-    const specContent = await readFile(specPath, "utf8");
-    const revision = await gateway.publishContract({
-      tenantId: contract.tenantId,
-      contractName: contract.name,
-      source: specContent,
-      destinationPolicy: contract.destination,
-      ...(contract.auth !== undefined ? { authConfig: contract.auth } : {}),
-      ...(contract.limits !== undefined ? { limits: contract.limits } : {}),
-      ...(contract.metadata !== undefined
-        ? { metadata: contract.metadata }
-        : {}),
-      autoActivate: contract.autoActivate,
-    });
-    totalToolCount += revision.tools.length;
+  } catch (error) {
+    await gateway.close();
+    throw error;
   }
 
   const explicitTenant = options.tenantId ?? config.tenant;
@@ -300,7 +331,7 @@ export async function gatewayServeCommand(
     };
   };
 
-  // 9. Serve over HTTP or Stdio
+  // 10. Serve over HTTP or Stdio
   if (transport === "http") {
     const port = options.port ?? config.server.port ?? 3333;
     const host = options.host ?? config.server.host ?? "127.0.0.1";

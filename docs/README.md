@@ -49,6 +49,7 @@ Welcome to the ChainMcp documentation. Use the guide below based on what you wan
 ## 🚢 Production Operations & Delivery
 
 - **[Deployment Guide](./deployment.md):** Docker containerization, standalone servers, and environment configuration.
+- **[High Availability](./high-availability.md):** Multi-replica gateway topology backed by Redis and PostgreSQL, the validated HA load test, and the production runbook.
 - **[Dynamic Gateway Architecture](./dynamic-gateway.md):** Dynamic multi-tenant contract loading, live reloads, and instant rollbacks.
 - **[Web Studio](./studio.md):** Running the self-hosted operator console, its options, API routes, security posture, and limitations.
 - **[Supported Versions & Compatibility](./supported-versions.md):** Runtime matrix (Node.js, OpenAPI, MCP SDK, Redis).

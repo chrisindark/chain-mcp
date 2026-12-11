@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-ChainMcp is published to the public npm registry under the `@chainmcp` scope (`0.8.0`).
+The latest published npm release under the `@chainmcp` scope is `0.6.0`. This repository is on `0.8.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.6.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
@@ -132,7 +132,7 @@ the tool inventory. The full literal sequence above is executed end to end by
 - The OpenTelemetry API for metrics and tracing (deployments bring their own
   exporter and SDK; no exporter or Prometheus endpoint is bundled)
 
-These are initial architectural choices and may change through documented architecture decision records. PostgreSQL is not implemented and no database metadata store ships today; see `docs/limitations.md`.
+These are initial architectural choices and may change through documented architecture decision records. A PostgreSQL storage driver ships as an optional peer dependency (`pg`) for multi-replica deployments and applies versioned schema migrations on startup (ADR 0036); there is still no separate database metadata store. See `docs/limitations.md`.
 
 ## Repository documentation
 
@@ -166,7 +166,7 @@ ChainMcp is pre-1.0 (currently version `0.8.0`). The release gates recorded in `
 The repository contains 16 workspace packages:
 
 - `@chainmcp/core`: in-memory tool registry, linear-time Re2 regex validation, output projection, token budgets, and cached execution.
-- `@chainmcp/storage`: unified multi-driver persistence, key-value store, blob payload store, and telemetry buffer with zero-native-addon SQLite WAL and memory drivers.
+- `@chainmcp/storage`: unified multi-driver persistence, key-value store, blob payload store, and telemetry buffer with memory, zero-native-addon SQLite WAL, and optional PostgreSQL drivers.
 - `@chainmcp/config`: strict Zod configuration loader for `chainmcp.config.yaml` and `gateway.config.yaml`.
 - `@chainmcp/compiler`: OpenAPI 3.0/3.1 contract parser, deterministic manifests, and tool lowering.
 - `@chainmcp/authoring`: code-first tool authoring facade (`defineTool`) with Zod lowering.
@@ -196,6 +196,10 @@ node packages/cli/dist/bin.js serve                       # Starts the local MCP
 node packages/cli/dist/bin.js serve --transport http --port 3333 # Serves Streamable HTTP / SSE endpoint
 node packages/cli/dist/bin.js dev                         # Fast authoring loop; loads dist/tools.js or src/tools.ts
 node packages/cli/dist/bin.js gateway serve               # Starts dynamic multi-contract gateway server
+node packages/cli/dist/bin.js gateway revisions           # Lists shared gateway revisions and the active one
+node packages/cli/dist/bin.js gateway activate --contract <name> --revision <id>   # Activates a shared revision
+node packages/cli/dist/bin.js gateway rollback --contract <name> --revision <id>   # Rolls a contract back to an earlier revision
+node packages/cli/dist/bin.js gateway disable --contract <name>                  # Disables a contract in the shared registry
 node packages/cli/dist/bin.js export --output ./dist-srv --local-deps /path/to/chain-mcp  # Exports a portable standalone server
 node packages/cli/dist/bin.js eject --contract petstore --local-deps /path/to/chain-mcp   # Ejects a curated gateway contract to a standalone server
 node packages/cli/dist/bin.js doctor                      # Validates config and reports the auth posture

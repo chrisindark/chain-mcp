@@ -140,7 +140,7 @@ const summary = aggregator.getSummary({ tenantId: "tenant-1" });
 
 ## 6. Configuration
 
-In `chainmcp.yaml`:
+In `chainmcp.config.yaml`:
 
 ```yaml
 logging:
@@ -159,10 +159,12 @@ analytics:
   openTelemetry:
     enabled: false
     serviceName: chainmcp
-    endpoint: http://localhost:4318/v1/traces # optional OTLP HTTP endpoint
     tracing:
       enabled: false
       sampleRatio: 0.1 # sample ratio between 0.0 and 1.0
+    ingestion:
+      enabled: false
+      maxRequestBytes: 5242880 # OTLP/HTTP body cap, default 5 MiB
 ```
 
 ### Environment Variables

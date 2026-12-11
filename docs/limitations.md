@@ -164,9 +164,23 @@ exact` with a module or registered factory; no model-specific tokenizer is
 
 ## Server and dynamic gateway
 
-- **Gateway contract revisions are in memory.** A restart drops published
-  revisions unless the deployment republishes them; there is no database-backed
-  contract registry.
+- **Executable gateway revisions are process-local.** Every replica compiles
+  and registers its own tool handlers; a restart drops them unless the
+  deployment republishes. Revision IDs are generated per process by default
+  (timestamp plus a per-registry counter), so independently bootstrapped
+  replicas produce different IDs and do not reuse each other's Redis cache
+  entries. `revisionIds: "content"` (ADR 0035) makes replicas that publish
+  identical content derive the same ID and reuse cached results. The opt-in
+  `revisionRegistry` (ADR 0037) additionally persists revision records and
+  active pointers in the configured storage driver, so activation, rollback,
+  and disable converge across replicas; it never persists handlers, upstream
+  credentials, tool arguments, or results, so a replica that has not compiled
+  the shared revision reports it as `missing` and keeps its own content. Boot
+  publication reasserts the configured content over an earlier rollback. Cache
+  reuse under content addressing assumes identical content means identical
+  behavior; manually supplied tools with the same name, description, and schema
+  but different handlers are indistinguishable. Rate limits, key-value records,
+  result-handle payloads, and telemetry are shared regardless.
 - **Publishing replaces a contract's toolset** rather than merging sources.
 - **Multi-tenant mode requires resolvable tenant context.** Without an inbound
   verifier or an explicit tenant fallback the gateway refuses to start. JWT
@@ -189,8 +203,9 @@ exact` with a module or registered factory; no model-specific tokenizer is
   has per-tool (not per-document) revisions.
 - **Descriptor revision storage is single-writer.** Defaults are in-memory and
   a single-writer JSON file; `StorageDescriptorRevisionStore` adds a shared
-  key-value adapter (memory or SQLite WAL). There is no cross-process writer
-  lock, no retention pruning, and no PostgreSQL adapter.
+  key-value adapter (memory, SQLite WAL, or PostgreSQL). There is no
+  cross-process writer lock and no retention pruning; concurrent writers are
+  serialized by the backing driver, not by revision-aware locking.
 - **`DeclarativeAdmin.restore()` must run at startup** after the gateway is
   constructed. Deployments that skip it serve only what the current process
   published.
@@ -233,12 +248,31 @@ exact` with a module or registered factory; no model-specific tokenizer is
   `docs/supported-versions.md`.
 - **Linux and macOS are the supported operating systems.** Windows is neither
   tested nor listed as supported.
-- **PostgreSQL is not implemented.** It appears as intended architecture in the
-  product notes, but no metadata-store adapter exists in `packages/`.
-- **Soak validation is SQLite-only.** Bounded result-handle growth, retention,
-  and drain-then-cancel shutdown are soak-tested against the memory and SQLite
-  drivers. Multi-replica PostgreSQL storage growth has no driver to exercise and
-  remains unverified.
+- **PostgreSQL schema changes are versioned but not reversible.**
+  `PostgresStorageDriver` requires the optional `pg` peer dependency and, on
+  `init()`, applies an append-only migration ledger
+  (`chainmcp_schema_migrations`) under a PostgreSQL advisory lock, with SHA-256
+  checksums and one transaction per migration (ADR 0036). Applied migrations
+  are immutable: editing one, a gap in the ledger, or a version from a newer
+  release fails startup with a stable error code. There are no down migrations
+  and no standalone `chainmcp` migration command; call
+  `runPostgresMigrations(pool)` from a release job or init container for that.
+  The driver has no connection failover or read/write splitting, and pool size
+  is per process, so `replicas × maxPoolSize` must fit the server's
+  `max_connections`. SQLite still uses idempotent, unversioned DDL. The
+  multi-replica data plane is load-tested in
+  `packages/gateway/tests/ha.integration.test.ts` (see
+  `docs/high-availability.md`); automatic failover, leader election, and
+  session migration are not implemented.
+- **Retention soak validation covers every driver but is not a long-duration
+  production soak.** The PostgreSQL retention soak covers the PostgreSQL driver:
+  `packages/storage/tests/postgres.integration.test.ts` drives sustained
+  short-TTL result-handle payload and telemetry writes and asserts that live
+  rows and retained bytes stay TTL- and capacity-bounded. Bounded result-handle
+  growth and drain-then-cancel shutdown are also soak-tested against the memory
+  and SQLite drivers. These runs last seconds against an ephemeral database, not
+  hours, and PostgreSQL physical space is reclaimed by autovacuum rather than by
+  the driver.
 - **No hosted or container-managed cleanup.** Orphaned process and container
   cleanup, and multi-OS CI matrices, remain release-hardening work.
 
@@ -254,6 +288,7 @@ exact` with a module or registered factory; no model-specific tokenizer is
 | Declarative tools   | `docs/declarative-tools.md`           |
 | Declarative admin   | `docs/declarative-admin.md`           |
 | Deployment          | `docs/deployment.md`                  |
+| High availability   | `docs/high-availability.md`           |
 | Supported versions  | `docs/supported-versions.md`          |
 | Risks and deferrals | `docs/risk-register.md`, `ROADMAP.md` |
 | Release gates       | `RELEASES.md`                         |

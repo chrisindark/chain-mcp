@@ -183,11 +183,83 @@
       "testNeedle": "reports success with auth details when valid configuration is loaded"
     },
     {
-      "id": "sql-not-implemented",
+      "id": "postgres-storage-driver",
+      "doc": "CONFIGURATION.md",
+      "claim": "The PostgreSQL driver imports the optional peer dependency `pg` lazily",
+      "source": "packages/storage/src/postgres.ts",
+      "export": "PostgresStorageDriver",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgresStorageDriver (integration)"
+    },
+    {
+      "id": "high-availability-validation",
+      "doc": "docs/high-availability.md",
+      "claim": "starts three independent gateway replicas",
+      "source": "packages/gateway/src/gateway.ts",
+      "export": "DynamicGateway",
+      "test": "packages/gateway/tests/ha.integration.test.ts",
+      "testNeedle": "Multi-replica gateway HA validation"
+    },
+    {
+      "id": "postgres-retention-soak",
+      "doc": "docs/limitations.md",
+      "claim": "The PostgreSQL retention soak covers the PostgreSQL driver",
+      "source": "packages/storage/src/postgres.ts",
+      "export": "PostgresStorageDriver",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgreSQL retention soak"
+    },
+    {
+      "id": "shared-revision-identity",
+      "doc": "docs/high-availability.md",
+      "claim": "independently bootstrapped replicas that publish identical",
+      "source": "packages/gateway/src/registry.ts",
+      "export": "ContractRegistry",
+      "test": "packages/gateway/tests/registry.test.ts",
+      "testNeedle": "derives the same revision ID for identical content in separate registries"
+    },
+    {
+      "id": "shared-revision-registry",
+      "doc": "docs/high-availability.md",
+      "claim": "holds serializable revision records (tool summaries, destination policy,",
+      "source": "packages/gateway/src/revision-store.ts",
+      "export": "KeyValueRevisionStore",
+      "test": "packages/gateway/tests/ha.integration.test.ts",
+      "testNeedle": "converges revision activation, rollback, and disable across replicas"
+    },
+    {
+      "id": "gateway-revision-control",
+      "doc": "docs/dynamic-gateway.md",
+      "claim": "Operators can inspect and change that state",
+      "source": "packages/cli/src/commands/gateway-revisions.ts",
+      "export": "gatewayRevisionCommand",
+      "test": "packages/cli/tests/gateway-revisions.test.ts",
+      "testNeedle": "activates and rolls back a shared revision"
+    },
+    {
+      "id": "gateway-revision-disable",
+      "doc": "docs/dynamic-gateway.md",
+      "claim": "Disable the active contract and clear the shared active pointer",
+      "source": "packages/cli/src/commands/gateway-revisions.ts",
+      "export": "gatewayRevisionCommand",
+      "test": "packages/cli/tests/gateway-revisions.test.ts",
+      "testNeedle": "disables the active contract and clears the shared pointer"
+    },
+    {
+      "id": "postgres-schema-migrations",
+      "doc": "docs/high-availability.md",
+      "claim": "The schema is versioned.",
+      "source": "packages/storage/src/migrations.ts",
+      "export": "runPostgresMigrations",
+      "test": "packages/storage/tests/postgres.integration.test.ts",
+      "testNeedle": "PostgreSQL schema migrations (integration)"
+    },
+    {
+      "id": "no-metadata-store",
       "doc": "README.md",
-      "claim": "PostgreSQL is not implemented and no database metadata store ships today",
+      "claim": "there is still no separate database metadata store",
       "test": "docs/limitations.md",
-      "testNeedle": "PostgreSQL is not implemented",
+      "testNeedle": "SQLite still uses idempotent, unversioned DDL",
       "docOnly": true
     }
   ]

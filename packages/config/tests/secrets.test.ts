@@ -73,6 +73,10 @@ const secretConfig = {
   rateLimit: {
     redis: { url: "${RATE_LIMIT_REDIS_URL}" },
   },
+  storage: {
+    driver: "postgres",
+    url: "postgres://chainmcp:${POSTGRES_PASSWORD}@db.example.com:5432/chainmcp",
+  },
 };
 
 const env = {
@@ -87,6 +91,7 @@ const env = {
   REDIS_PASSWORD: "redis-password",
   REDIS_TLS_KEY: "redis-tls-key",
   RATE_LIMIT_REDIS_URL: "redis://ratelimit.example.com:6379",
+  POSTGRES_PASSWORD: "postgres-password",
 };
 
 describe("resolveConfigSecrets", () => {
@@ -139,6 +144,14 @@ describe("resolveConfigSecrets", () => {
 
     const rateLimit = config.rateLimit as { redis: { url: string } };
     expect(rateLimit.redis.url).toBe("redis://ratelimit.example.com:6379");
+
+    const storage = config.storage as { url: string };
+    expect(storage.url).toBe(
+      "postgres://chainmcp:postgres-password@db.example.com:5432/chainmcp",
+    );
+    expect(
+      sources.find((source) => source.field === "storage.url"),
+    ).toMatchObject({ variables: ["POSTGRES_PASSWORD"] });
 
     expect(sources.length).toBeGreaterThan(0);
     const tokenSource = sources.find(
@@ -357,6 +370,8 @@ describe("redactConfigSecrets", () => {
       "redis-password",
       "redis-tls-key",
       "ratelimit.example.com",
+      "postgres-password",
+      "db.example.com",
     ]) {
       expect(serialized).not.toContain(secret);
     }

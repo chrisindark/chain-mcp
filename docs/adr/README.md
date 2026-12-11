@@ -52,6 +52,10 @@ Create an ADR before making a substantial change to public APIs, tenant isolatio
 | [0031](0031-storage-package-and-persistence.md)         | Unified persistence and storage drivers     | accepted |
 | [0032](0032-universal-mcp-telemetry-and-otlp-sink.md)   | Universal telemetry & OTLP ingestion sink   | accepted |
 | [0033](0033-active-mcp-proxy-mode.md)                   | Active MCP proxy & traceparent propagation  | accepted |
+| [0034](0034-postgres-storage-driver.md)                 | PostgreSQL storage driver                   | accepted |
+| [0035](0035-shared-contract-revision-identity.md)       | Shared contract revision identity           | accepted |
+| [0036](0036-versioned-postgres-schema-migrations.md)    | Versioned PostgreSQL schema migrations      | accepted |
+| [0037](0037-shared-contract-revision-registry.md)       | Persisted shared contract revision registry | accepted |
 
 ADRs 0001–0003 were recorded retroactively from existing documentation and
 implementation. They describe decisions already reflected in the project, not

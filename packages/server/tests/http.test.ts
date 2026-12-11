@@ -1939,6 +1939,16 @@ describe("serveHttp transport and inbound auth", () => {
     });
 
     it("drains a burst of in-flight tool calls before closing", async () => {
+      // Wait for every call to have *started* before shutting down. A fixed
+      // sleep is racy under coverage instrumentation: a late POST would arrive
+      // after the shutdown flag flips and correctly receive 503 instead of
+      // draining.
+      let started = 0;
+      let signalAllStarted: (() => void) | undefined;
+      const allStarted = new Promise<void>((resolve) => {
+        signalAllStarted = resolve;
+      });
+
       const burstTool: ToolDefinition = {
         name: "burstEcho",
         description: "Completes shortly after starting",
@@ -1949,6 +1959,10 @@ describe("serveHttp transport and inbound auth", () => {
         },
         operation: {},
         async execute() {
+          started += 1;
+          if (started === 25) {
+            signalAllStarted?.();
+          }
           await new Promise((resolve) => setTimeout(resolve, 120));
           return { ok: true };
         },
@@ -1980,7 +1994,15 @@ describe("serveHttp transport and inbound auth", () => {
         const pending = clients.map((client) =>
           client.callTool({ name: "burstEcho", arguments: {} }),
         );
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await Promise.race([
+          allStarted,
+          new Promise((_resolve, reject) =>
+            setTimeout(
+              () => reject(new Error("burst calls did not all start in time")),
+              4_000,
+            ),
+          ),
+        ]);
 
         const closing = serverHandle.close();
         const results = await Promise.all(pending);

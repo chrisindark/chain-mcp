@@ -420,6 +420,14 @@ in `DEVELOPMENT.md` and `CHANGELOG.md`. Additive/internal; `pnpm check` is
 unchanged. The "no coverage tooling" claim is now stale and was corrected:
 coverage tooling already existed locally, but was not gated.
 
+**Follow-up (2026-12-08):** the gate had gone red without `pnpm check`
+noticing, because `pnpm check` does not run coverage. `@chainmcp/analytics`
+measured 85.46% lines/statements (floor 87%) and `@chainmcp/cli` 87.5%
+functions (floor 88%). Targeted tests for the analytics sinks and OTLP span
+derivation plus caller-abort in the CLI spec loader bring them to 91.3% and
+88.5% respectively, and the full gate now passes when PostgreSQL is supplied
+for `@chainmcp/storage`, as the CI job does. Test-only; no behavior change.
+
 ### P1-5 — Add a readiness probe
 
 **Status: done (2026-11-05).** `serveHttp` accepts
@@ -475,6 +483,114 @@ template source test; the stdio round trip launches through a symlinked
 project path, and `examples/code-first/src/server.ts` had the same
 fragile guard and is fixed identically. Additive; no other runtime
 behavior changes.
+
+### P1-7 — Give operators a first-class gateway revision command
+
+**Status: done (2026-12-09).** Added `chainmcp gateway revisions|activate|rollback`
+for deployments with `revisionRegistry.enabled`. The command reads the shared
+`KeyValueRevisionStore`, resolves the tenant from `--tenant` or the gateway
+configuration, and lists records with their active pointer. `activate` and
+`rollback` reuse `activateStoredRevision`/`rollbackStoredRevision` in
+`@chainmcp/gateway`, which apply the same lifecycle statuses and tool-name
+collision checks as `ContractRegistry`, then write the shared active pointer
+that replicas reconcile on their next sync. The command fails closed on
+unknown revisions, cross-contract tool collisions, a missing tenant, and a
+disabled registry. It never reads or writes tool handlers or credentials,
+which remain process-local. Tests cover activation, rollback, idempotent
+activation, collisions, tenant isolation, and the CLI JSON/terminal paths.
+
+**Problem.** ADR 0037 persists revision history and active pointers, but the
+only way to change the active revision is to call `DynamicGateway` through a
+running replica, the admin API, or the Meta-MCP server. An operator with only
+the repository and the gateway configuration cannot deliberately activate or
+roll back shared state, and boot publication reasserts the configured content.
+
+**Do**
+
+- Add `chainmcp gateway revisions` to list shared revisions and the active one.
+- Add `chainmcp gateway activate --contract <name> --revision <id>` and
+  `chainmcp gateway rollback --contract <name> --revision <id>`.
+- Require `revisionRegistry.enabled`, resolve the tenant explicitly, and fail
+  closed on invalid states or tool-name collisions.
+- Write only discovery metadata and the active pointer; never persist handlers
+  or credentials.
+
+**Acceptance**
+
+- An operator can list, activate, and roll back a shared revision without an
+  MCP client.
+- Activation and rollback converge on running replicas through the existing
+  sync path.
+- Invalid revisions, collisions, and disabled registries fail with a stable
+  error and exit code.
+
+### P1-8 — Let operators disable a contract from the shared registry
+
+**Status: done (2026-12-09).** Added `chainmcp gateway disable --contract <name>`
+for deployments with `revisionRegistry.enabled`. It requires an active pointer
+for that contract, records the active revision as `disabled`, and clears the
+shared active pointer, reusing `disableStoredRevision` in `@chainmcp/gateway`.
+The helper applies the same lifecycle semantics as `DynamicGateway.disableContract`
+and fails closed with `CONTRACT_NOT_FOUND` when the contract has no active
+revision. The command never reads or writes tool handlers or credentials.
+Tests cover the shared store transition, the missing-pointer failure, and the
+CLI JSON path.
+
+**Problem.** P1-7 taught operators to list, activate, and roll back a shared
+revision, but the registry can also be in a disabled state that only
+`DynamicGateway.disableContract` could create. An operator without an MCP client
+cannot deliberately disable a contract, even though `syncRevisions` already
+honors a cleared active pointer by deactivating the contract on every replica.
+
+**Do**
+
+- Add `chainmcp gateway disable --contract <name>`, requiring
+  `revisionRegistry.enabled` and a resolvable tenant.
+- Record the active revision as `disabled`, then clear the shared active pointer.
+- Fail closed when the contract has no active revision.
+- Write only discovery metadata and pointers; never persist handlers or
+  credentials.
+
+**Acceptance**
+
+- An operator can disable a shared contract without an MCP client, and running
+  replicas deactivate it on their next sync.
+- Disabling a contract with no active revision fails with a stable error and
+  exit code.
+
+---
+
+### P1-9 — Make the pre-1.0 documentation match the shipped code
+
+**Status: done (2026-12-09).** A 1.0 readiness audit compared documented
+commands, flags, environment variables, error codes, configuration keys, file
+paths, and package exports against the tree. The code was already the
+authority; the following documentation claims were false and are corrected:
+
+- `API_REFERENCE.md` listed error codes that do not exist (`UNAUTHENTICATED`,
+  `PERMISSION_DENIED`, `PAYLOAD_TOO_LARGE`, `INVALID_ARGUMENT`). It now lists
+  the exact `RuntimeErrorCode` union and states that HTTP 413/401 rejections
+  happen before MCP dispatch and are not JSON-RPC codes.
+- `ARCHITECTURE.md` and `packages/config/API.md` listed `RESPONSE_TOO_LARGE`
+  and `POLICY_DENIED`, neither of which is emitted; they now match the union.
+- `API_REFERENCE.md` claimed Node.js `>= 20.0.0`; the repository, every
+  package engine, and `docs/supported-versions.md` require `>= 22.13`.
+- `API_REFERENCE.md` omitted `@chainmcp/storage` from the package index and
+  described the CLI with only four of its commands.
+- `CONFIGURATION.md` and `docs/analytics.md` configured
+  `analytics.openTelemetry.endpoint`, which was removed in P2-2 and is rejected
+  by the strict schema; both now document `openTelemetry.ingestion` instead.
+- `docs/deployment.md` said SSRF rejections surface as `SSRF_BLOCKED`; the
+  executor maps every `DestinationPolicyError` to `UPSTREAM_FAILURE` and keeps
+  the reason in server-side diagnostics.
+- `README.md` said `0.8.0` was published to npm. The registry's latest release
+  is `0.6.0`; the README now says so and points current-tree users at the
+  local-clone quick start.
+
+Documented CLI commands and flags, `CHAINMCP_*` variables, config keys in
+other examples, npm scripts, and relative file paths were checked and resolve
+to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
+(docs only); no runtime behavior changes.
 
 ---
 
@@ -895,7 +1011,7 @@ Do not start these without a new decision and an ADR.
 
 - **npm publishing, provenance, and registry smoke tests.** Complete (published at 0.3.0 with signed provenance across all 15 packages).
 - **Hosted SaaS control plane, usage metering, audit UI.** Out of scope per `AGENTS.md`.
-- **PostgreSQL metadata store.** No adapter exists and none is required for single-instance use.
+- **PostgreSQL operations beyond the driver.** `PostgresStorageDriver` ships per ADR 0034, and the Milestone 15 multi-replica data-plane load test now runs in CI (`docs/high-availability.md`). Cross-replica cache reuse is available through content-addressed revision IDs (`revisionIds: "content"`, ADR 0035). The opt-in persisted revision registry (ADR 0037) additionally shares revision records and active pointers so activation, rollback, and disable converge across replicas; executable handlers and upstream credentials stay process-local, and boot publication reasserts configured content over an earlier rollback. PostgreSQL schema changes are versioned through a forward-only startup migration runner (ADR 0036); SQLite remains unversioned. Operating a highly available Postgres cluster (automatic failover, cross-region topology) remains deferred.
 - **OAuth authorization-code and refresh-token flows, token introspection, OIDC discovery, cross-process revocation.** Client-credentials only.
 - **Approval gates / human-in-the-loop for sensitive tools.**
 - **Binary/media streaming and non-JSON payloads.**

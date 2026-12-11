@@ -103,6 +103,66 @@ export type GatewayAuditSink = (
   event: GatewayAuditEvent,
 ) => void | Promise<void>;
 
+export interface ToolSummary {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: JsonSchema;
+}
+
+/** Serializable revision record; never contains handlers or credentials. */
+export interface StoredContractRevision {
+  readonly revisionId: string;
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly sourceHash: string;
+  readonly createdAt: number;
+  readonly status: ContractRevisionStatus;
+  readonly tools: readonly ToolSummary[];
+  readonly destinationPolicy: ContractDestinationPolicy;
+  readonly authConfig?:
+    { readonly requiredScopes?: readonly string[] | undefined } | undefined;
+  readonly limits?: ContractLimits | undefined;
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  readonly storedAt: number;
+}
+
+export interface ActiveRevisionPointer {
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly revisionId: string;
+  readonly updatedAt: number;
+}
+
+export interface RevisionStore {
+  putRevision(
+    revision: StoredContractRevision,
+    options?: { readonly updateLifecycle?: boolean | undefined },
+  ): Promise<void>;
+  getRevision(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+  ): Promise<StoredContractRevision | null>;
+  listRevisions(
+    tenantId: string,
+    contractName?: string,
+  ): Promise<readonly StoredContractRevision[]>;
+  getActive(
+    tenantId: string,
+    contractName: string,
+  ): Promise<ActiveRevisionPointer | null>;
+  setActive(pointer: ActiveRevisionPointer): Promise<void>;
+  clearActive(tenantId: string, contractName: string): Promise<void>;
+  close?(): void | Promise<void>;
+}
+
+export interface RevisionSyncResult {
+  readonly activated: ReadonlyArray<RevisionSyncOutcome>;
+  readonly deactivated: ReadonlyArray<RevisionSyncOutcome>;
+  readonly missing: ReadonlyArray<RevisionSyncOutcome>;
+  readonly errors: ReadonlyArray<RevisionSyncFailure>;
+}
+
 export interface DynamicGatewayOptions {
   readonly authorizer?: Authorizer | undefined;
   readonly rateLimiter?: RateLimiter | undefined;
@@ -117,6 +177,9 @@ export interface DynamicGatewayOptions {
   readonly defaultTimeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly monotonicNow?: (() => number) | undefined;
+  readonly revisionIds?: "process" | "content" | undefined;
+  readonly revisionStore?: RevisionStore | undefined;
+  readonly revisionSyncIntervalMs?: number | undefined;
 }
 ```
 
@@ -150,7 +213,30 @@ export class ContractRegistry {
     contractName?: string,
   ): readonly ContractRevision[];
   listActiveRevisions(tenantId?: string): readonly ContractRevision[];
+  listContracts(): ReadonlyArray<{
+    tenantId: string;
+    contractName: string;
+  }>;
 }
+
+export class KeyValueRevisionStore implements RevisionStore {
+  constructor(options: KeyValueRevisionStoreOptions);
+}
+
+export function activateStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionTransitionOptions,
+): Promise<StoredRevisionTransitionResult>;
+
+export function rollbackStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionTransitionOptions,
+): Promise<StoredRevisionTransitionResult>;
+
+export function disableStoredRevision(
+  store: RevisionStore,
+  options: StoredRevisionDisableOptions,
+): Promise<StoredRevisionTransitionResult>;
 
 export class DynamicGateway implements ToolRuntime {
   readonly tenantMode: "multi-tenant";
@@ -174,6 +260,7 @@ export class DynamicGateway implements ToolRuntime {
     contractName: string,
     targetRevisionId: string,
   ): Promise<ContractRevision>;
+  syncRevisions(): Promise<RevisionSyncResult>;
   listTools(context?: ToolContext): ReadonlyArray<ToolSummary>;
   callTool(
     name: string,

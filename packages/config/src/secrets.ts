@@ -15,6 +15,7 @@
  * - `auth.upstream.providers[].clientSecret` for `oauth` providers
  * - `auth.upstream.providers[].keys.*` for `secretStore` providers
  * - `cache.redis.url`, `rateLimit.redis.url`, and their `redis.tls.key`
+ * - `storage.url` for the PostgreSQL storage driver
  *
  * Interpolation is not recursive: a resolved value that itself contains
  * `${...}` is used verbatim.
@@ -413,6 +414,11 @@ function collectSecretTargets(root: unknown): SecretTarget[] {
 
   collectRedisTargets(targets, asRecord(record.cache), "cache");
   collectRedisTargets(targets, asRecord(record.rateLimit), "rateLimit");
+
+  const storage = asRecord(record.storage);
+  if (storage) {
+    addStringTarget(targets, storage, "url", "storage.url");
+  }
 
   return targets;
 }

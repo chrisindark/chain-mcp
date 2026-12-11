@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { COMPILER_VERSION } from "@chainmcp/compiler";
 import { buildExecutorOptions, parseConfig } from "@chainmcp/config";
+import { SqliteStorageDriver } from "@chainmcp/storage";
 import { buildCommand } from "../src/commands/build.js";
 import { devCommand } from "../src/commands/dev.js";
 import { diffCommand } from "../src/commands/diff.js";
@@ -1044,6 +1045,64 @@ contracts:
 
       await gwHandle.close();
       await gwHandle.closed;
+    });
+
+    it("persists revisions in the configured shared registry", async () => {
+      const specFile = join(tempDir, "shared-service.yaml");
+      await writeFile(specFile, SAMPLE_SPEC, "utf8");
+      const databasePath = join(tempDir, "revision-registry.db");
+
+      const gwConfigFile = join(tempDir, "gateway-shared-registry.config.yaml");
+      const gwConfig = `
+version: 1
+name: test-shared-registry-gw
+tenant: tenant-alpha
+server:
+  transport: stdio
+revisionIds: content
+storage:
+  enabled: true
+  driver: sqlite
+  path: ${databasePath}
+revisionRegistry:
+  enabled: true
+  namespace: test_shared_revisions
+contracts:
+  - name: pets
+    tenantId: tenant-alpha
+    spec: shared-service.yaml
+    destination:
+      baseUrl: https://api.petstore.test
+      allowedHosts:
+        - api.petstore.test
+`;
+      await writeFile(gwConfigFile, gwConfig, "utf8");
+
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const gwHandle = await gatewayServeCommand({
+        cwd: tempDir,
+        config: "gateway-shared-registry.config.yaml",
+        stdin,
+        stdout,
+      });
+      expect(gwHandle.ok).toBe(true);
+      await gwHandle.close();
+      await gwHandle.closed;
+
+      const driver = new SqliteStorageDriver({ path: databasePath });
+      await driver.init();
+      try {
+        const rows = await driver
+          .getKeyValueStore("test_shared_revisions")
+          .list({ tenantId: "tenant-alpha" });
+        expect(rows.some((row) => row.key.startsWith("revisions/pets/"))).toBe(
+          true,
+        );
+        expect(rows.some((row) => row.key === "active/pets")).toBe(true);
+      } finally {
+        await driver.close();
+      }
     });
 
     it("serves gateway over HTTP transport with health check", async () => {

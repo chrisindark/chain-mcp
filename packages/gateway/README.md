@@ -11,6 +11,7 @@ Multi-tenant dynamic MCP gateway with atomic contract publishing, revisioning, a
 - **Atomic Revision Activation:** Zero-downtime hot reloading of tool sets using mutex-synchronized runtime swaps.
 - **Tenant Isolation:** Enforces strict isolation across tenants; prevents collision and cross-tenant enumeration.
 - **Rollback & Lifecycle:** Instant revision rollback, contract disabling, and structured audit events for contract lifecycle changes.
+- **Shared Revision Registry:** Opt-in persistence of revision records and active pointers, with replica reconciliation through `syncRevisions()`, so activation, rollback, and disable converge across a multi-replica fleet (ADR 0037).
 
 ## Installation
 

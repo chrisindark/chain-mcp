@@ -21,6 +21,7 @@ import {
   OtlpStatusCode,
   type ExportTraceServiceRequest,
   type ExportMetricsServiceRequest,
+  type OtlpSpan,
 } from "../src/index.js";
 
 describe("OTLP Ingestion Sink & Span-to-Metric Derivation", () => {
@@ -261,6 +262,247 @@ describe("OTLP Ingestion Sink & Span-to-Metric Derivation", () => {
       expect(result.genAiSpansCount).toBe(0);
       expect(result.runtimeEvents).toHaveLength(0);
       expect(result.telemetryEvents).toHaveLength(0);
+    });
+
+    it("identifies tool spans from MCP method, span name, and GenAI selectors", () => {
+      const span = (overrides: Partial<OtlpSpan>) => ({
+        traceId: "trace",
+        spanId: `span-${Math.random()}`,
+        name: "operation",
+        startTimeUnixNano: "1000000",
+        endTimeUnixNano: "3000000",
+        ...overrides,
+      });
+      const attr = (key: string, value: string) => ({
+        key,
+        value: { stringValue: value },
+      });
+
+      const traceRequest: ExportTraceServiceRequest = {
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  span({
+                    name: "mcp.request",
+                    attributes: [
+                      attr("mcp.method", "tools/call"),
+                      attr("params.name", "lookup_customer"),
+                    ],
+                  }),
+                  span({
+                    name: "mcp.request",
+                    attributes: [attr("mcp.method", "resources/list")],
+                  }),
+                  span({ name: "tool.direct_tool" }),
+                  span({
+                    name: "chat",
+                    attributes: [attr("gen_ai.system", "openai")],
+                  }),
+                  span({ name: "text.embeddings.create" }),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const result = deriveMetricsFromSpans(traceRequest);
+
+      expect(result.totalSpans).toBe(5);
+      expect(result.toolSpansCount).toBe(3);
+      expect(result.genAiSpansCount).toBe(2);
+      expect(result.runtimeEvents.map((event) => event.toolName)).toEqual([
+        "lookup_customer",
+        "mcp.resources/list",
+        "direct_tool",
+        "gen_ai.openai",
+        "gen_ai.text.embeddings.create",
+      ]);
+      expect(result.runtimeEvents[0]?.tenantId).toBe("default");
+      expect(result.runtimeEvents[0]?.durationMs).toBe(2);
+    });
+
+    it("maps error codes, cache outcomes, and token attributes", () => {
+      const span = (
+        id: string,
+        attributes: Array<{
+          key: string;
+          value: {
+            stringValue?: string;
+            intValue?: number;
+            boolValue?: boolean;
+          };
+        }>,
+        status?: { code: OtlpStatusCode; message?: string },
+      ): OtlpSpan => ({
+        traceId: "trace",
+        spanId: id,
+        name: "tool.call",
+        startTimeUnixNano: "1000000",
+        endTimeUnixNano: "2000000",
+        attributes,
+        ...(status ? { status } : {}),
+      });
+      const str = (key: string, value: string) => ({
+        key,
+        value: { stringValue: value },
+      });
+      const num = (key: string, value: number) => ({
+        key,
+        value: { intValue: value },
+      });
+
+      const traceRequest: ExportTraceServiceRequest = {
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  span("timeout", [str("error.type", "TIMEOUT_504")]),
+                  span("auth", [str("error.code", "AUTH_401")]),
+                  span("missing", [str("error.code", "NOT_FOUND")]),
+                  span("invalid", [str("error.code", "INVALID_400")]),
+                  span("message", [], {
+                    code: OtlpStatusCode.STATUS_CODE_ERROR,
+                    message: "upstream exploded",
+                  }),
+                  span("flag", [
+                    { key: "error", value: { boolValue: true } },
+                    str("cache.outcome", "miss"),
+                    str("principal.id", "user-1"),
+                  ]),
+                  span("user", [
+                    str("user.id", "user-2"),
+                    str("cache.outcome", "bypass"),
+                  ]),
+                  span("enduser", [
+                    str("enduser.id", "user-3"),
+                    { key: "cached", value: { boolValue: true } },
+                    num("duration_ms", 17),
+                    num("payload_bytes", 512),
+                    num("gen_ai.usage.prompt_tokens", 10),
+                    num("gen_ai.usage.completion_tokens", 5),
+                    str("gen_ai.response.model", "gpt-5"),
+                  ]),
+                  span("totals", [
+                    num("tokens.total", 42),
+                    num("gen_ai.usage.input_tokens", 1),
+                  ]),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const result = deriveMetricsFromSpans(traceRequest);
+      // Every span reuses the same tool name, so index by telemetry id instead.
+      const telemetryById = new Map(
+        result.telemetryEvents.map((event) => [event.id, event]),
+      );
+
+      expect(telemetryById.get("timeout")?.errorCode).toBe("TIMEOUT_504");
+      expect(telemetryById.get("auth")?.errorCode).toBe("AUTH_401");
+      expect(telemetryById.get("missing")?.errorCode).toBe("NOT_FOUND");
+      expect(telemetryById.get("invalid")?.errorCode).toBe("INVALID_400");
+      expect(telemetryById.get("message")?.errorCode).toBe("upstream exploded");
+      expect(telemetryById.get("flag")?.isError).toBe(true);
+      expect(telemetryById.get("flag")?.cached).toBe(false);
+      expect(telemetryById.get("flag")?.metadata?.principalId).toBe("user-1");
+      expect(telemetryById.get("user")?.metadata?.principalId).toBe("user-2");
+      expect(telemetryById.get("enduser")?.metadata?.principalId).toBe(
+        "user-3",
+      );
+      expect(telemetryById.get("enduser")?.cached).toBe(true);
+      expect(telemetryById.get("enduser")?.tokenCount).toBe(15);
+      expect(telemetryById.get("enduser")?.metadata?.model).toBe("gpt-5");
+      expect(telemetryById.get("enduser")?.metadata?.inputTokens).toBe(10);
+      expect(telemetryById.get("enduser")?.metadata?.outputTokens).toBe(5);
+      expect(telemetryById.get("totals")?.tokenCount).toBe(42);
+
+      expect(
+        result.runtimeEvents.some((event) => event.outcome === "error"),
+      ).toBe(true);
+      const runtime = result.runtimeEvents.find((event) => event.tokenUsage)!;
+      expect(runtime.durationMs).toBe(17);
+      expect(runtime.tokenUsage).toEqual({
+        count: 15,
+        measurement: "exact",
+        tokenizer: "gpt-5",
+        payloadBytes: 512,
+      });
+    });
+
+    it("maps each error family to a runtime error code", () => {
+      const makeTrace = (errorCode: string): ExportTraceServiceRequest => ({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: "t",
+                    spanId: errorCode,
+                    name: "tool.call",
+                    attributes: [
+                      { key: "error.code", value: { stringValue: errorCode } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const codes = [
+        "TIMEOUT_504",
+        "AUTH_403",
+        "NOT_FOUND_404",
+        "INVALID_400",
+        "WEIRD_FAILURE",
+      ];
+      expect(
+        codes.map(
+          (code) => deriveMetricsFromSpans(makeTrace(code)).runtimeEvents[0],
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          errorCode: "UPSTREAM_TIMEOUT",
+          outcome: "success",
+        }),
+        expect.objectContaining({ errorCode: "AUTH_FORBIDDEN" }),
+        expect.objectContaining({ errorCode: "TOOL_NOT_FOUND" }),
+        expect.objectContaining({ errorCode: "INPUT_INVALID" }),
+        expect.objectContaining({
+          errorCode: "UPSTREAM_FAILURE",
+          outcome: "success",
+        }),
+      ]);
+    });
+
+    it("ignores malformed trace envelopes without throwing", () => {
+      expect(
+        deriveMetricsFromSpans({
+          resourceSpans: "not-an-array" as unknown as [],
+        }),
+      ).toEqual({
+        runtimeEvents: [],
+        telemetryEvents: [],
+        totalSpans: 0,
+        toolSpansCount: 0,
+        genAiSpansCount: 0,
+      });
+
+      const malformed: ExportTraceServiceRequest = {
+        resourceSpans: [
+          { scopeSpans: "nope" as unknown as [] },
+          { scopeSpans: [{ spans: "nope" as unknown as [] }] },
+        ],
+      };
+      expect(deriveMetricsFromSpans(malformed).totalSpans).toBe(0);
     });
   });
 

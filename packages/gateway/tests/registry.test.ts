@@ -370,4 +370,102 @@ describe("ContractRegistry", () => {
       rev1.revisionId,
     );
   });
+
+  describe("revision identity", () => {
+    const baseOptions = {
+      tenantId: "tenant-1",
+      contractName: "petstore",
+      sourceHash: "shared-source-hash",
+      destinationPolicy: {
+        baseUrl: "https://api.example.com",
+        allowedHosts: ["api.example.com"],
+      },
+    } as const;
+
+    it("derives the same revision ID for identical content in separate registries", () => {
+      const first = new ContractRegistry({ revisionIds: "content" });
+      const second = new ContractRegistry({ revisionIds: "content" });
+
+      const a = first.createRevision({
+        ...baseOptions,
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+      const b = second.createRevision({
+        ...baseOptions,
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+
+      expect(a.revisionId).toMatch(/^rev_[a-f0-9]{16}$/);
+      expect(b.revisionId).toBe(a.revisionId);
+      expect(a.tools[0]?.contractRevision).toBe(a.revisionId);
+      expect(b.tools[0]?.contractRevision).toBe(a.revisionId);
+    });
+
+    it("changes the revision ID when tools, source, or policy differ", () => {
+      const registry = new ContractRegistry({ revisionIds: "content" });
+      const baseline = registry.createRevision({
+        ...baseOptions,
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+      const differentSource = registry.createRevision({
+        ...baseOptions,
+        sourceHash: "other-source-hash",
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+      const differentTools = registry.createRevision({
+        ...baseOptions,
+        tools: [dummyTool("listPets", "tenant-1")],
+      });
+      const differentHosts = registry.createRevision({
+        ...baseOptions,
+        destinationPolicy: {
+          baseUrl: "https://api.other.example.com",
+          allowedHosts: ["api.other.example.com"],
+        },
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+      const differentScopes = registry.createRevision({
+        ...baseOptions,
+        authConfig: { requiredScopes: ["pets:read"] },
+        tools: [dummyTool("getPet", "tenant-1")],
+      });
+
+      const ids = new Set([
+        baseline.revisionId,
+        differentSource.revisionId,
+        differentTools.revisionId,
+        differentHosts.revisionId,
+        differentScopes.revisionId,
+      ]);
+      expect(ids.size).toBe(5);
+    });
+
+    it("treats republication of unchanged content as idempotent", () => {
+      const registry = new ContractRegistry({ revisionIds: "content" });
+      const options = {
+        ...baseOptions,
+        tools: [dummyTool("getPet", "tenant-1")],
+      };
+
+      const first = registry.createRevision(options);
+      const second = registry.createRevision(options);
+
+      expect(second).toBe(first);
+      expect(registry.listRevisions("tenant-1", "petstore")).toHaveLength(1);
+    });
+
+    it("keeps per-process identities under the default strategy", () => {
+      const registry = new ContractRegistry();
+      const options = {
+        ...baseOptions,
+        tools: [dummyTool("getPet", "tenant-1")],
+      };
+
+      const first = registry.createRevision(options);
+      const second = registry.createRevision(options);
+
+      expect(second.revisionId).not.toBe(first.revisionId);
+      expect(registry.listRevisions("tenant-1", "petstore")).toHaveLength(2);
+    });
+  });
 });

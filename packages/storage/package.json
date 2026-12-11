@@ -32,13 +32,22 @@
   "dependencies": {
     "@chainmcp/core": "workspace:*"
   },
-  "description": "Unified multi-driver persistence and payload store for ChainMcp with zero-native-addon SQLite WAL and memory drivers.",
+  "peerDependencies": {
+    "pg": ">=8"
+  },
+  "peerDependenciesMeta": {
+    "pg": {
+      "optional": true
+    }
+  },
+  "description": "Unified multi-driver persistence and payload store for ChainMcp with memory, zero-native-addon SQLite WAL, and optional PostgreSQL drivers.",
   "keywords": [
     "mcp",
     "model-context-protocol",
     "chainmcp",
     "storage",
     "sqlite",
+    "postgresql",
     "persistence"
   ],
   "homepage": "https://github.com/chrisindark/chain-mcp/tree/master/packages/storage#readme",
@@ -47,5 +56,9 @@
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1"
   }
 }

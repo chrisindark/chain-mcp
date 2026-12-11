@@ -42,7 +42,11 @@ import {
   type ToolDefinition,
 } from "@chainmcp/core";
 import { RedisCacheStore, type RedisCacheClient } from "@chainmcp/cache-redis";
-import { MemoryStorageDriver, SqliteStorageDriver } from "@chainmcp/storage";
+import {
+  MemoryStorageDriver,
+  PostgresStorageDriver,
+  SqliteStorageDriver,
+} from "@chainmcp/storage";
 import {
   MemorySink,
   OpenTelemetryMetricsSink,
@@ -1799,6 +1803,52 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
       expect(config.contracts[0]?.autoActivate).toBe(true);
     });
 
+    it("defaults revision IDs to process and accepts content addressing", () => {
+      const base = { version: 1, name: "gw", contracts: [] };
+      expect(parseGatewayConfig(base).revisionIds).toBe("process");
+      expect(
+        parseGatewayConfig({ ...base, revisionIds: "content" }).revisionIds,
+      ).toBe("content");
+      expect(
+        safeParseGatewayConfig({ ...base, revisionIds: "shared" }).success,
+      ).toBe(false);
+    });
+
+    it("parses the shared revision registry and requires content IDs plus storage", () => {
+      const base = {
+        version: 1,
+        name: "gw",
+        contracts: [],
+        revisionIds: "content",
+        storage: { enabled: true, driver: "sqlite" },
+      };
+
+      const config = parseGatewayConfig({
+        ...base,
+        revisionRegistry: { enabled: true },
+      });
+      expect(config.revisionRegistry).toEqual({
+        enabled: true,
+        namespace: "chainmcp_contract_revisions",
+        syncIntervalMs: 5_000,
+      });
+
+      expect(
+        safeParseGatewayConfig({
+          ...base,
+          revisionIds: "process",
+          revisionRegistry: { enabled: true },
+        }).success,
+      ).toBe(false);
+      expect(
+        safeParseGatewayConfig({
+          ...base,
+          storage: { enabled: false },
+          revisionRegistry: { enabled: true },
+        }).success,
+      ).toBe(false);
+    });
+
     it("rejects invalid contract names or missing destinations", () => {
       const result = safeParseGatewayConfig({
         version: 1,
@@ -2111,6 +2161,7 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
         enabled: false,
         driver: "memory",
         busyTimeoutMs: 5_000,
+        maxPoolSize: 10,
       });
 
       const defaultCfg = parseConfig({
@@ -2121,6 +2172,7 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
         enabled: false,
         driver: "memory",
         busyTimeoutMs: 5_000,
+        maxPoolSize: 10,
       });
       expect(createStorageDriverFromConfig(defaultCfg.storage)).toBeUndefined();
 
@@ -2144,6 +2196,39 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
       });
       const sqliteDriver = createStorageDriverFromConfig(sqliteCfg.storage);
       expect(sqliteDriver).toBeInstanceOf(SqliteStorageDriver);
+
+      const postgresCfg = parseConfig({
+        version: 1,
+        name: "postgres-storage",
+        storage: {
+          enabled: true,
+          driver: "postgres",
+          url: "postgres://user:pass@db.example.com:5432/chainmcp",
+          maxPoolSize: 4,
+          ssl: true,
+        },
+      });
+      const postgresDriver = createStorageDriverFromConfig(postgresCfg.storage);
+      expect(postgresDriver).toBeInstanceOf(PostgresStorageDriver);
+      expect(postgresDriver?.id).toBe("postgres");
+
+      // A postgres driver without a URL fails schema validation loudly.
+      const missingUrl = StorageConfigSchema.safeParse({
+        enabled: true,
+        driver: "postgres",
+      });
+      expect(missingUrl.success).toBe(false);
+      if (!missingUrl.success) {
+        expect(missingUrl.error.issues[0]?.path).toEqual(["url"]);
+      }
+      expect(() =>
+        createStorageDriverFromConfig({
+          enabled: true,
+          driver: "postgres",
+          busyTimeoutMs: 5_000,
+          maxPoolSize: 10,
+        }),
+      ).toThrow(/storage\.url is required/);
     });
 
     it("wires storageDriver into createHandleRegistryOptionsFromConfig", () => {

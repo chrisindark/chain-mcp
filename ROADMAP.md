@@ -491,7 +491,7 @@ Introduce a dedicated `@chainmcp/storage` workspace package graduating ChainMcp 
 - [x] Define portable `StorageDriver`, `KeyValueStore`, `BlobPayloadStore`, and `TelemetryRingBuffer` interfaces.
 - [x] Implement `MemoryStorageDriver` for ephemeral testing, CI runs, and stateless CLI validation.
 - [x] Implement `SqliteStorageDriver` using Node 22 built-in `node:sqlite` in WAL (`PRAGMA journal_mode = WAL;`) mode at `~/.chainmcp/studio.db` to allow concurrent readers and single-writer safety across stdio servers and studio UIs.
-- [ ] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments (deferred per limitations.md).
+- [x] Implement `PostgresStorageDriver` interface for multi-replica cloud gateway deployments (ADR 0034, `0.8.0`).
 - [x] Persist versioned control-plane contracts, revisions, and encrypted credentials (`chainmcp_contracts`, `chainmcp_revisions`, `chainmcp_credentials`).
 - [x] Back server-side JSON payload handles (`json_create_handle`) with storage TTL expiration and byte caps (`chainmcp_json_handles`).
 - [x] Implement non-blocking, batched telemetry event persistence with automatic row-cap or TTL pruning (`chainmcp_telemetry_events`).
@@ -552,7 +552,7 @@ bring `pnpm docs:check` to 20 capabilities.
 
 ### Milestone 15: `v1.0.0` — Enterprise Release Gates & Production Hardening
 
-- [ ] High-availability cloud validation: load-test multi-replica `@chainmcp/gateway` backed by PostgreSQL (`@chainmcp/storage`) and Redis under sustained traffic.
+- [x] High-availability cloud validation: load-test multi-replica `@chainmcp/gateway` backed by PostgreSQL (`@chainmcp/storage`) and Redis under sustained traffic.
 - [x] Soak testing: verify bounded retention of result-handle payloads (`@chainmcp/storage` memory and SQLite drivers) under high-volume `json_create_handle` writes, bounded handle caches when warming from persistent storage, and clean drain-then-cancel shutdown with concurrent in-flight sessions.
 - [x] Documentation and verification parity: 100% link-to-test coverage via `pnpm check` and `pnpm docs:check`.
 
@@ -570,9 +570,9 @@ writes), evicted or expired handles delete their persisted payload, and handle
 entries warmed from storage count against the same caps as fresh ones. It also
 fixed a concurrency defect: `serveHttp` gave the SDK handler a single shared
 `McpServer` instance, so a second concurrent session failed with HTTP 500; the
-factory now builds one instance per session. PostgreSQL growth remains
-unverified because `PostgresStorageDriver` is not implemented (see
-`docs/limitations.md`).
+factory now builds one instance per session. Retention soak coverage remains
+SQLite- and memory-only; the PostgreSQL driver landed later (ADR 0034) and its
+multi-replica growth is still unverified (see `docs/limitations.md`).
 
 **Status (2026-12-03):** every entry in `docs/capability-evidence.json` now
 cites an executable test. The `token-accounting` entry points at
@@ -606,6 +606,106 @@ limits. Two registry entries (`web-studio`, `studio-loopback-guard`) tie the
 page to `packages/cli/tests/studio.test.ts`, raising `pnpm docs:check` to 15
 capabilities, and the stale "No CLI command or configuration schema yet"
 limitation in `docs/declarative-admin.md` was corrected.
+
+**Status (2026-12-05):** `PostgresStorageDriver` now exists in
+`@chainmcp/storage` per ADR 0034, so the storage half of the HA validation is
+available. It mirrors the SQLite schema (`chainmcp_kv`, `chainmcp_blobs`,
+`chainmcp_telemetry`), stores epoch milliseconds as `bigint` and payloads as
+`text`, enforces tenant predicates in every statement, and imports the optional
+`pg` peer dependency lazily (`POSTGRES_DRIVER_MISSING` when absent).
+`@chainmcp/config` gained `storage.driver: postgres` with `url` as a designated
+secret field, `maxPoolSize`, and `ssl`; `chainmcp serve`, `studio`, and `eject`
+now share the same pooling driver through `createStorageDriverFromConfig`.
+Functional integration tests (`packages/storage/tests/postgres.integration.test.ts`)
+run in CI against a real Postgres service and cover isolation, TTL, retention,
+telemetry pruning, and close/reopen persistence. The HA item stays open: the
+sustained multi-replica gateway load test against Postgres and Redis has not
+been run, and there is no migration runner, pool tuning guidance, or failover
+validation yet.
+
+**Status (2026-12-07):** the multi-replica HA load test is implemented in
+`packages/gateway/tests/ha.integration.test.ts` and runs in CI as the
+`ha-integration` job. It starts three independent gateway replicas, each with
+its own PostgreSQL pool and Redis client, serves MCP over Streamable HTTP, and
+drives 1,200 calls (400 per replica, 25-way concurrency) through every replica.
+It verifies globally shared tenant quotas through Redis, Redis-backed caching
+within a replica, cross-replica PostgreSQL key-value and result-handle
+persistence, shared telemetry aggregation, and continued service plus payload
+readability after one replica is closed. Local validation on 2026-12-07
+measured p50 27.8–28.9 ms and p95 49.2–52.6 ms across two runs. `docs/high-availability.md` documents the
+topology, sizing, probes, outage behavior, rolling deploys, and remaining gaps.
+
+The validation also surfaced a control-plane gap: revision IDs are generated
+per process, and cache keys include the revision ID, so replicas that
+independently publish the same contract do not reuse each other's Redis cache
+entries. A shared revision registry or stable cross-replica revision identity is
+not implemented; rate limits, key-value data, result handles, and telemetry are
+shared. Automatic failover, session migration, and a migration runner also
+remain open; they are recorded in `docs/limitations.md` rather than implied by
+this checkbox.
+
+**Status (2026-12-07, PostgreSQL retention soak):** the PostgreSQL driver now
+has its own soak coverage in
+`packages/storage/tests/postgres.integration.test.ts`, run by the
+`postgres-integration` CI job against a real Postgres service. It drives 1,600
+short-TTL result-handle payload writes (eight batches aged past their TTL) and
+3,000 telemetry events through the ring buffer, and asserts that the live blob
+rows and retained bytes stay bounded relative to the written volume, that the
+amortized write-time sweep and `pruneExpired()` leave no expired rows, and that
+the telemetry table holds exactly its configured capacity rather than the full
+push volume. Both cases passed on 2026-12-07 against `postgres:16-alpine` across
+repeated runs. This is a seconds-long retention soak, not a multi-hour
+production soak; PostgreSQL physical space remains subject to autovacuum.
+
+**Status (2026-12-08, shared revision identity):** the control-plane gap is
+closed for cache reuse. `ContractRegistry` and `DynamicGateway` accept
+`revisionIds: "process" | "content"` (ADR 0035). With `"content"`, the revision
+ID is a digest of the tenant, contract, source hash, sorted tool names,
+normalized destination policy, required scopes, and limits, so independently
+bootstrapped replicas that publish identical content derive the same ID.
+Because cache keys include `contractRevision`, those replicas now reuse each
+other's Redis entries. Republishing unchanged content is idempotent: it returns
+the existing revision (original `createdAt`/metadata, one history entry).
+`gateway.config.yaml` exposes the same switch as top-level `revisionIds`, wired
+through `chainmcp gateway serve`. The HA integration suite now boots every
+replica with `revisionIds: "content"` and asserts that a second replica serves
+the first replica's cached value with a `hit` and without executing the tool;
+two local runs passed on 2026-12-08 against `postgres:16-alpine` and
+`redis:7-alpine`. The registry itself remains process-local: revisions are not
+replicated, and a persisted registry, automatic failover, and session migration
+are still open in `docs/limitations.md`.
+
+**Status (2026-12-08, versioned PostgreSQL migrations):** the schema gap is
+closed for PostgreSQL. `PostgresStorageDriver.init()` now runs an append-only
+migration ledger (`chainmcp_schema_migrations`) instead of unversioned DDL
+(ADR 0036). A database-wide advisory lock with a bounded 30-second wait
+serializes replicas that start together, each migration commits atomically with
+its ledger row, and SHA-256 checksums turn edited migrations, unknown versions,
+and ledger gaps into stable startup errors. Migration 1 is the previous
+idempotent baseline, so existing databases adopt the ledger in place. The
+runner is forward-only (no down migrations) and exported as
+`runPostgresMigrations(pool)` for release jobs; SQLite remains unversioned.
+Integration coverage in `packages/storage/tests/postgres.integration.test.ts`
+applies the baseline to a fresh schema, proves repeat and concurrent runs apply
+once, and asserts the three drift refusals. `docs/high-availability.md` now
+documents the migration runbook.
+
+**Status (2026-12-08, persisted revision registry):** the control-plane
+records are now shareable. With `revisionRegistry.enabled`, `DynamicGateway`
+writes serializable revision records and an active pointer per contract through
+a `RevisionStore` backed by the configured storage driver (ADR 0037).
+`syncRevisions()` (or the `syncIntervalMs` poll) applies another replica's
+activation, rollback, or disable to the local registry and emits the normal
+audit events; `KeyValueRevisionStore` uses the existing tenant-partitioned
+key-value store. Records never contain handlers, upstream credentials, tool
+arguments, or results, so a replica that never compiled the shared revision
+reports it as `missing` and keeps its own content. The store requires
+`revisionIds: "content"` and `storage.enabled: true`; boot publication remains
+explicit desired state, so a replacement replica re-activates the content it was
+configured with. The HA integration suite now asserts a rollback and a disable
+propagating across three replicas, in addition to shared cache identity.
+Automatic failover and cross-replica session migration remain open in
+`docs/limitations.md`.
 
 **Exit criteria:** all release gates in `RELEASES.md` are verified under sustained load testing and documented with production runbooks.
 

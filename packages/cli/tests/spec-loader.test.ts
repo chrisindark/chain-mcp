@@ -354,6 +354,33 @@ describe("spec-loader (RM-07)", () => {
     }
   });
 
+  it("caller abort after the request starts rejects the load", async () => {
+    const server = http.createServer(() => {
+      // Deliberately never respond so the caller signal is what settles it.
+    });
+
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const port = (server.address() as { port: number }).port;
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 20);
+
+    try {
+      await expect(
+        loadSpec({
+          source: `http://127.0.0.1:${port}/spec.yaml`,
+          allowHttp: true,
+          timeoutMs: 5_000,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow(/Request was aborted/);
+    } finally {
+      clearTimeout(abortTimer);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   describe("command-level URL tests (serve and export)", () => {
     let mockServer: http.Server;
     let mockUrl: string;

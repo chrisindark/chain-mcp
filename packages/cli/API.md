@@ -15,6 +15,10 @@ chainmcp build [--config <path>] [--spec <path|url>] [--out-dir <dir>] [--allow-
 chainmcp diff [--config <path>] [--spec <path|url>] [--against <target>] [--fail-on <breaking|breaking+potential|none>] [--fail-on-breaking] [--json] [--allow-http]
 chainmcp serve [--config <path>] [--spec <path|url>] [--transport <stdio|http>] [--port <number>] [--host <string>] [--path <string>] [--allow-unauthenticated-http] [--allow-http] [--base-url <url>] [--tenant <id>] [--require-contract]
 chainmcp gateway serve [--config <path>] [--transport <stdio|http>] [--port <number>] [--host <string>] [--path <string>] [--allow-unauthenticated-http] [--tenant <id>]
+chainmcp gateway revisions [--config <path>] [--tenant <id>] [--contract <name>] [--json]
+chainmcp gateway activate --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
+chainmcp gateway rollback --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
+chainmcp gateway disable --contract <name> [--config <path>] [--tenant <id>] [--json]
 chainmcp dev [--config <path>] [--spec <path|url>] [--base-url <url>] [--allow-http] [--tenant <id>]
 chainmcp export [--config <path>] [--spec <path|url>] [--output <dir>] [--allow-http] [--force] [--check] [--require-contract] [--local-deps <path>] [--workspace-deps]
 chainmcp config explain [--config <path>] [--json]
@@ -103,6 +107,9 @@ export function serveCommand(options: ServeOptions): Promise<ServeResult>;
 export function gatewayServeCommand(
   options: GatewayServeOptions,
 ): Promise<GatewayServeResult>;
+export function gatewayRevisionCommand(
+  options: GatewayRevisionCommandOptions,
+): Promise<GatewayRevisionCommandResult>;
 export function devCommand(options: DevOptions): Promise<DevResult>;
 export function exportCommand(options: ExportOptions): Promise<ExportResult>;
 

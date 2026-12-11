@@ -99,13 +99,15 @@ analytics:
   openTelemetry:
     enabled: false
     serviceName: chainmcp
-    endpoint: http://localhost:4318/v1/traces
     tracing:
       enabled: false
       sampleRatio: 0.1
+    ingestion:
+      enabled: false
+      maxRequestBytes: 5242880
 ```
 
-The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `parseConfig`, `safeParseConfig`, `resolveConfigSecrets`, `redactConfigSecrets`, and wiring helpers. The supported sections are `version`, `name`, `contract`, `server`, `security`, `rateLimit`, `auth`, `logging`, `jsonNavigation`, and `analytics`. Unknown keys are rejected with Zod `.strict()`.
+The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `parseConfig`, `safeParseConfig`, `resolveConfigSecrets`, `redactConfigSecrets`, and wiring helpers. The supported sections are `version`, `name`, `contract`, `server`, `security`, `cache`, `storage`, `rateLimit`, `auth`, `logging`, `jsonNavigation`, `tokenMetrics`, `projection`, and `analytics`. Unknown keys are rejected with Zod `.strict()`.
 
 - **`tenant`:** (Optional `string`, min length 1; default unset) Declares the tenant ID for the server or gateway deployment. For single-tenant servers, pins the runtime to this tenant ID. For dynamic gateways, provides an explicit fallback tenant for unauthenticated development invocations. If unset and no inbound verifier is present, gateway mode refuses to start. When inbound authentication is active, the authenticated principal's tenant claim takes precedence over this value (`authTenant ?? explicitTenant`).
 - **`contract`:** (Optional) Declares the OpenAPI specification file (`contract.source`), compilation mode (`contract.strict`), and target upstream base URL (`contract.baseUrl`). For code-first projects authored with `@chainmcp/authoring`, the `contract` section is omitted.
@@ -124,6 +126,15 @@ The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `pars
   - **`redis.keyPrefix`:** (default `"chainmcp:cache:"`) Key prefix for cache storage.
   - **`redis.commandTimeoutMs`:** (default `1,000` ms) Latency bound for cache operations.
   - **`redis.tls`:** (Optional object) Configures TLS options when connecting over `rediss://` or with custom certificates: `rejectUnauthorized` (boolean, default `true`), `ca` (CA certificate string), `cert` (client certificate string), `key` (client private key string), `servername` (SNI hostname override).
+- **`storage`:** Configures the shared persistence driver (`@chainmcp/storage`) used for result handles, descriptor revisions, and telemetry.
+  - **`enabled`:** (default `false`) Creates the driver at startup. When disabled, callers fall back to in-memory state.
+  - **`driver`:** `"memory"` | `"sqlite"` | `"postgres"` (default `"memory"`).
+  - **`path`:** (SQLite only) Database file; supports `:memory:` and `~/` expansion. Defaults to an in-memory database when omitted.
+  - **`busyTimeoutMs`:** (SQLite only, default `5,000`) Lock wait budget for `node:sqlite`.
+  - **`url`:** (PostgreSQL only, required) Connection string such as `postgres://user:${POSTGRES_PASSWORD}@db:5432/chainmcp`. It is a designated secret field: `${VAR}` references resolve through `resolveConfigSecrets` and `chainmcp config explain` prints it redacted. Schema validation rejects `driver: postgres` without a URL.
+  - **`maxPoolSize`:** (PostgreSQL only, default `10`) Maximum pooled connections per process; total connections are `replicas × maxPoolSize`.
+  - **`ssl`:** (PostgreSQL only, optional boolean) Enables TLS for the connection; certificate verification follows `node-postgres` defaults.
+  - **`pg` requirement:** The PostgreSQL driver imports the optional peer dependency `pg` lazily. An install that never uses it needs nothing extra; a Postgres configuration without `pg` fails at startup with `POSTGRES_DRIVER_MISSING`. On `init()` the driver applies pending schema migrations from the append-only `chainmcp_schema_migrations` ledger under an advisory lock and verifies applied checksums (ADR 0036). No configuration key enables or disables migrations; to run them outside startup, call `runPostgresMigrations(pool)` from `@chainmcp/storage`.
 - **`tokenMetrics`:** Configures token measurement for successful tool results.
   - **`enabled`:** (default `false`) Enables measurement. When disabled, events omit `tokenUsage` and `output.maxTokens` cannot be enforced.
   - **`tokenizer`:** `"approximate"` | `"exact"` | `"none"` (default `"approximate"`). `approximate` divides characters by `charactersPerToken` and always reports `measurement: "estimate"`. `exact` requires `module` or a factory registered with `registerTokenizerFactory(modelId, factory)`; missing configuration fails startup with `TOKENIZER_SOURCE_REQUIRED`.
@@ -145,7 +156,7 @@ The implemented `@chainmcp/config` package exports `ChainMcpConfigSchema`, `pars
 - **`logging`:** Configures structured logger levels (`debug`, `info`, `warn`, `error`, `silent`), output destination (`stdout`, `stderr`, `memory`), secret redaction keys, and body exclusion. Overridable via `CHAINMCP_LOG_LEVEL`. Wired into runtime options via `createLoggerFromConfig`.
 - **`jsonNavigation`:** Configures bounds for JSON exploration tools (`maxDepth`, `maxArrayItems`, `maxResultBytes`, `maxVisitedNodes`, `timeoutMs`). Mapped into `NavigationLimits` via `createNavigationLimitsFromConfig`.
   - **`handles`:** (default enabled) Result-handle registry. `json_create_handle` stores a document once and returns an opaque handle; navigation tools then accept `handle` instead of the inline `json` payload. Handles are tenant- and principal-scoped, opacity-preserving, TTL'd, and LRU-/byte-bounded. Sub-keys: `enabled` (default `true`), `maxPerPrincipal` (default `50`), `maxPerTenant` (default `250`), `maxTotal` (default `1,000`), `maxBytes` (per-document byte cap, default `1,000,000`), `maxTotalBytes` (default `8,000,000`), `ttlMs` (default `600,000`), `minBytes` (minimum size before the auto path mints a handle, default `0`). Unknown, expired, evicted, tampered, cross-tenant, and cross-principal handles fail with the stable `RESULT_HANDLE_EXPIRED` error; documents above the byte cap throw `ResultHandleTooLargeError`. Wired via `createHandleRegistryOptionsFromConfig`.
-- **`analytics`:** Configures usage and performance event tracking, rolling metrics aggregation retention, and OpenTelemetry integration. Under `openTelemetry`, optional `endpoint` specifies the OTLP trace/metrics destination URL, and `tracing` (`enabled`, `sampleRatio`) controls OpenTelemetry span generation and probabilistic sampling.
+- **`analytics`:** Configures usage and performance event tracking, rolling metrics aggregation retention, and OpenTelemetry integration. Under `openTelemetry`, `tracing` (`enabled`, `sampleRatio`) controls OpenTelemetry span generation and probabilistic sampling, while `ingestion` (`enabled`, `maxRequestBytes`, default 5 MiB) mounts the OTLP/HTTP ingestion sink on `/v1/traces` and `/v1/metrics`. No exporter endpoint is configured here: instrumentation emits through the global OpenTelemetry API and the deployment supplies its own SDK/exporter.
 - **Wiring Helpers:** `buildExecutorOptions(config, overrides)` maps allowlists, timeouts, response caps, and credentials into `@chainmcp/executor`. `buildRuntimeOptions(config, overrides, factoryOptions)` maps authorizers, rate limiters, loggers, metrics sinks, OpenTelemetry tracers (`ToolTracer`), and default timeouts into `@chainmcp/core`.
 
 ## 3. Environment variables
@@ -187,7 +198,8 @@ cache:
   `auth.inbound.jwt.secret`, static upstream credential values (`value`,
   `token`, `username`, `password`), `auth.upstream.providers[].clientSecret`,
   `auth.upstream.providers[].keys.*`, `cache.redis.url`,
-  `rateLimit.redis.url`, and their `redis.tls.key`.
+  `rateLimit.redis.url`, their `redis.tls.key`, and `storage.url` for the
+  PostgreSQL driver.
 - **Other fields are never interpolated.** A `contract.source` or `name`
   containing `${...}` stays literal.
 - **Missing value:** startup fails with code `SECRET_UNRESOLVED` and names both
