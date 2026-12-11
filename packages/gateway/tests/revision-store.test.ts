@@ -7,12 +7,26 @@ import {
   DynamicGateway,
   GatewayError,
   KeyValueRevisionStore,
+  type RevisionStore,
   rollbackStoredRevision,
   type StoredContractRevision,
 } from "../src/index.js";
 
 const TENANT = "tenant-shared";
 const NAMESPACE = "test_revisions";
+
+async function waitFor(
+  predicate: () => boolean,
+  message: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(message);
+}
 
 function tool(
   name: string,
@@ -385,6 +399,118 @@ describe("DynamicGateway shared revision registry", () => {
 
     await first.close();
     await second.close();
+  });
+
+  it("converges on the configured sync interval", async () => {
+    const first = newGateway();
+    const second = new DynamicGateway({
+      revisionIds: "content",
+      revisionStore: new KeyValueRevisionStore({ store: kv }),
+      revisionSyncIntervalMs: 10,
+    });
+    const policy = {
+      baseUrl: "https://api.example.com",
+      allowedHosts: ["api.example.com"],
+    };
+    const context = {
+      requestId: "request-1",
+      tenantId: TENANT,
+      principal: { id: "user-1", scopes: [] },
+    };
+
+    const v1 = await first.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV1", "first")],
+      destinationPolicy: policy,
+    });
+    await second.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV1", "second")],
+      destinationPolicy: policy,
+    });
+    await first.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV2", "first")],
+      destinationPolicy: policy,
+    });
+    await second.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPetV2", "second")],
+      destinationPolicy: policy,
+    });
+
+    await first.rollbackContract(TENANT, "petstore", v1.revisionId);
+
+    // No manual sync: the polling timer is the only thing that can converge.
+    await waitFor(
+      () =>
+        second.getRegistry().getActiveRevision(TENANT, "petstore")
+          ?.revisionId === v1.revisionId,
+      "the polling replica never picked up the shared rollback",
+    );
+    expect(second.listTools(context).map((entry) => entry.name)).toEqual([
+      "getPetV1",
+    ]);
+
+    await first.close();
+    await second.close();
+  });
+
+  it("keeps serving when a periodic sync cannot reach the store", async () => {
+    const delegate = new KeyValueRevisionStore({ store: kv });
+    let failing = false;
+    const store: RevisionStore = {
+      putRevision: (revision, options) =>
+        delegate.putRevision(revision, options),
+      getRevision: (tenantId, contractName, revisionId) =>
+        delegate.getRevision(tenantId, contractName, revisionId),
+      listRevisions: (tenantId, contractName) =>
+        delegate.listRevisions(tenantId, contractName),
+      getActive: (tenantId, contractName) => {
+        if (failing) return Promise.reject(new Error("store offline"));
+        return delegate.getActive(tenantId, contractName);
+      },
+      setActive: (pointer) => delegate.setActive(pointer),
+      clearActive: (tenantId, contractName) =>
+        delegate.clearActive(tenantId, contractName),
+    };
+    const gateway = new DynamicGateway({
+      revisionIds: "content",
+      revisionStore: store,
+      revisionSyncIntervalMs: 10,
+    });
+
+    await gateway.publishContract({
+      tenantId: TENANT,
+      contractName: "petstore",
+      tools: [tool("getPet", "first")],
+      destinationPolicy: {
+        baseUrl: "https://api.example.com",
+        allowedHosts: ["api.example.com"],
+      },
+    });
+    failing = true;
+
+    // Several timer ticks run with the store down; none may reject into an
+    // unhandled rejection or disturb the tools the replica already serves.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const sync = await gateway.syncRevisions();
+    expect(sync.errors.map((entry) => entry.message)).toEqual([
+      "store offline",
+    ]);
+    expect(
+      gateway.listTools({
+        requestId: "request-1",
+        tenantId: TENANT,
+        principal: { id: "user-1", scopes: [] },
+      }),
+    ).toHaveLength(1);
+
+    await gateway.close();
   });
 
   it("reports active revisions this replica never published", async () => {
