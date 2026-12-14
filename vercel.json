@@ -6,5 +6,12 @@
       "maxDuration": 60,
       "memory": 1024
     }
+  },
+  "git": {
+    "deploymentEnabled": {
+      "*": false,
+      "**": false,
+      "master": true
+    }
   }
 }
