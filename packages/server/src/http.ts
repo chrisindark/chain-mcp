@@ -276,17 +276,60 @@ export function matchAllowedOrigin(
   return undefined;
 }
 
+export interface ResolvedHttpPolicy {
+  readonly port: number;
+  readonly host: string;
+  readonly mcpPath: string;
+  readonly protectedResourceConfig: NonNullable<
+    HttpServeOptions["protectedResourceMetadata"]
+  >;
+  readonly protectedResourceAuthorizationServers: string[];
+  readonly protectedResourceScopes: string[];
+  readonly requireAuth: boolean;
+  readonly allowUnauthenticated: boolean;
+  readonly verifier: InboundAuthVerifier | undefined;
+  readonly authorizerType: "scope" | "none" | undefined;
+  readonly hasScopeAuthorizer: boolean;
+  readonly isAuthConfigured: boolean;
+  readonly corsEnabled: boolean;
+  readonly corsAllowedOrigins: string[];
+  readonly corsAllowedHeaders: string[];
+  readonly corsAllowCredentials: boolean;
+  readonly corsMaxAgeSeconds: number;
+  readonly allowedHeadersString: string;
+  readonly maxRequestBytes: number;
+  readonly requestTimeoutMs: number;
+  readonly shutdownTimeoutMs: number;
+  readonly enableHostProtection: boolean;
+  readonly enableOriginDnsProtection: boolean;
+  readonly enableDnsRebinding: boolean;
+  readonly effectiveAllowedHosts: string[];
+  readonly effectiveAllowedOrigins: string[];
+}
+
 /**
- * Starts an HTTP server supporting modern Streamable HTTP and SSE transports
- * for Model Context Protocol clients.
+ * Validates the HTTP security configuration and resolves it into the policy
+ * every inbound request is checked against. Shared by the listening server and
+ * handler-only hosting so both enforce exactly the same rules.
+ *
+ * Throws before any request is served when the configuration is unsafe:
+ * auth required without a verifier, a scope authorizer without a verifier, or
+ * an unauthenticated publicly reachable endpoint without an explicit opt-in.
  */
-export async function serveHttp(
-  runtime: ToolRuntime,
-  options: McpServerOptions,
-  httpOptions: HttpServeOptions = {},
-): Promise<ConnectedHttpServer> {
-  const port = httpOptions.port ?? DEFAULT_PORT;
-  const host = httpOptions.host ?? DEFAULT_HOST;
+export function resolveHttpPolicy(
+  httpOptions: HttpServeOptions,
+  bind: {
+    host: string;
+    port: number;
+    /**
+     * "listen" for a bound socket (default), "handler" for handler-only
+     * hosting such as a serverless function, where the endpoint is treated as
+     * publicly reachable.
+     */
+    kind?: "listen" | "handler" | undefined;
+  },
+): ResolvedHttpPolicy {
+  const { host, port } = bind;
   const mcpPath = normalizePath(httpOptions.path ?? DEFAULT_PATH);
   const protectedResourceConfig =
     httpOptions.protectedResourceMetadata ??
@@ -334,11 +377,18 @@ export async function serveHttp(
     );
   }
 
-  // 3. If bound to a non-loopback host without authentication, fail closed unless explicitly allowed
+  // 3. If publicly reachable without authentication, fail closed unless
+  // explicitly allowed. Handler-only hosting binds no socket, so it is always
+  // treated as publicly reachable.
   const loopback = isLoopbackHost(host);
   const isAuthConfigured = Boolean(requireAuth && verifier);
 
   if (!loopback && !isAuthConfigured && !allowUnauthenticated) {
+    if (bind.kind === "handler") {
+      throw new Error(
+        'Refusing to serve MCP from an HTTP handler without authentication: a handler is reachable from the public internet. Set "security.requireInboundAuth: true" with a configured verifier, or set "security.allowUnauthenticatedHttp: true" to explicitly allow unauthenticated HTTP access.',
+      );
+    }
     throw new Error(
       `Refusing to bind HTTP server to non-loopback host "${host}" without authentication. Set "security.requireInboundAuth: true" with a configured verifier, or set "security.allowUnauthenticatedHttp: true" to explicitly allow unauthenticated HTTP access.`,
     );
@@ -426,7 +476,6 @@ export async function serveHttp(
     corsAllowedHeaders,
   );
 
-  const handleProcessSignals = httpOptions.handleProcessSignals ?? true;
   const maxRequestBytes =
     httpOptions.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
   const requestTimeoutMs =
@@ -463,113 +512,106 @@ export async function serveHttp(
     hasExplicitAllowedOrigins ? allCandidateOrigins : undefined,
   );
 
-  // Resolve tool count for warning & posture
-  let toolCount = httpOptions.toolCount;
-  if (toolCount === undefined) {
-    try {
-      toolCount = runtime.listTools().length;
-    } catch {
-      toolCount = 0;
-    }
-  }
-
-  // Emit structured startup warning when listening unauthenticated
-  if (!isAuthConfigured) {
-    const warningMessage = `[SECURITY WARNING] HTTP server listening unauthenticated on http://${host}:${port}${mcpPath} (${toolCount} tool(s) exposed). Non-loopback binds and production environments must enforce authentication. Set "security.requireInboundAuth: true" and configure tokens, apiKeys, or jwt in "auth.inbound" to secure this server.`;
-    if (httpOptions.warn) {
-      httpOptions.warn(warningMessage, {
-        event: "unauthenticated_http_startup",
-        host,
-        port,
-        path: mcpPath,
-        toolCount,
-        configKey: "security.requireInboundAuth",
-      });
-    } else if (httpOptions.logger?.warn) {
-      httpOptions.logger.warn(warningMessage, {
-        event: "unauthenticated_http_startup",
-        host,
-        port,
-        path: mcpPath,
-        toolCount,
-        configKey: "security.requireInboundAuth",
-      });
-    } else {
-      console.warn(warningMessage);
-    }
-  }
-
-  // Log resolved security posture once at startup
-  const postureMeta = {
-    event: "security_posture",
-    inboundAuth: isAuthConfigured,
-    tenantMode: runtime.tenantMode ?? "single-tenant",
-    allowedHosts: effectiveAllowedHosts,
-    allowedOrigins: effectiveAllowedOrigins,
-    enableDnsRebindingProtection: enableDnsRebinding,
-    cors: {
-      enabled: corsEnabled,
-      allowedOrigins: corsAllowedOrigins,
-      allowCredentials: corsAllowCredentials,
-    },
-    host,
+  return {
     port,
-    path: mcpPath,
+    host,
+    mcpPath,
+    protectedResourceConfig,
+    protectedResourceAuthorizationServers,
+    protectedResourceScopes,
+    requireAuth,
+    allowUnauthenticated,
+    verifier,
+    authorizerType,
+    hasScopeAuthorizer,
+    isAuthConfigured,
+    corsEnabled,
+    corsAllowedOrigins,
+    corsAllowedHeaders,
+    corsAllowCredentials,
+    corsMaxAgeSeconds,
+    allowedHeadersString,
+    maxRequestBytes,
+    requestTimeoutMs,
+    shutdownTimeoutMs,
+    enableHostProtection,
+    enableOriginDnsProtection,
+    enableDnsRebinding,
+    effectiveAllowedHosts,
+    effectiveAllowedOrigins,
   };
-  const postureMessage = `[SECURITY] HTTP security posture: inboundAuth=${isAuthConfigured ? "enabled" : "disabled"}, tenantMode=${postureMeta.tenantMode}, allowedHosts=[${effectiveAllowedHosts.join(", ")}], allowedOrigins=[${effectiveAllowedOrigins.join(", ")}], enableDnsRebindingProtection=${enableDnsRebinding}, cors=${corsEnabled ? `enabled (${corsAllowedOrigins.join(", ") || "none"})` : "disabled"}`;
+}
 
-  if (httpOptions.info) {
-    httpOptions.info(postureMessage, postureMeta);
-  } else if (httpOptions.logger?.info) {
-    httpOptions.logger.info(postureMessage, postureMeta);
-  }
+/** Work-bearing request tracking used to drain in-flight calls on shutdown. */
+export interface HttpDrainTracker {
+  begin(controller: AbortController): void;
+  end(controller: AbortController): void;
+}
+
+export interface NodeHttpHandlerContext {
+  /** Returns true once shutdown has begun; new requests are rejected with 503. */
+  isShuttingDown?: (() => boolean) | undefined;
+  /** Aborted on shutdown to cancel in-flight work cooperatively. */
+  shutdownSignal?: AbortSignal | undefined;
+  /** Optional in-flight tracking; omitted for per-request hosting. */
+  drain?: HttpDrainTracker | undefined;
+}
+
+/** Node request/response handler with the resolved policy already applied. */
+export interface NodeMcpHttpHandler {
+  handler: (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => Promise<void>;
+  /** Tears down the protocol adapter. Idempotent and safe to call twice. */
+  close: () => Promise<void>;
+}
+
+const NEVER_ABORTED: AbortSignal = new AbortController().signal;
+const NEVER_SHUTTING_DOWN = (): boolean => false;
+
+function createNodeRequestHandler(
+  runtime: ToolRuntime,
+  options: McpServerOptions,
+  httpOptions: HttpServeOptions,
+  policy: ResolvedHttpPolicy,
+  context: NodeHttpHandlerContext = {},
+): NodeMcpHttpHandler {
+  const {
+    mcpPath,
+    requireAuth,
+    protectedResourceConfig,
+    protectedResourceAuthorizationServers,
+    protectedResourceScopes,
+    corsEnabled,
+    corsAllowedOrigins,
+    corsAllowCredentials,
+    corsMaxAgeSeconds,
+    allowedHeadersString,
+    maxRequestBytes,
+    requestTimeoutMs,
+    enableHostProtection,
+    enableOriginDnsProtection,
+    effectiveAllowedHosts,
+    effectiveAllowedOrigins,
+  } = policy;
+  const isShuttingDown = context.isShuttingDown ?? NEVER_SHUTTING_DOWN;
+  const shutdownSignal = context.shutdownSignal ?? NEVER_ABORTED;
+  const drain = context.drain;
 
   // The handler factory is invoked once per session; returning one shared
   // instance makes every concurrent session fail with an internal error.
-  const server = createMcpServer(runtime, options);
   const mcpHandler = createMcpHandler(() => createMcpServer(runtime, options), {
     maxRequestBodySize: maxRequestBytes,
   });
 
-  let notifyClosed: (() => void) | undefined;
-  const closed = new Promise<void>((resolve) => {
-    notifyClosed = resolve;
-  });
-
-  let isShuttingDown = false;
-  const activeRequests = new Set<AbortController>();
-  const shutdownAbortController = new AbortController();
-  let drainWaiter: (() => void) | undefined;
-
-  const completeRequest = (controller: AbortController): void => {
-    if (!activeRequests.delete(controller)) return;
-    if (activeRequests.size === 0) {
-      const waiter = drainWaiter;
-      drainWaiter = undefined;
-      waiter?.();
-    }
-  };
-
-  const waitForDrain = (timeoutMs: number): Promise<boolean> => {
-    if (activeRequests.size === 0) return Promise.resolve(true);
-    return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        drainWaiter = undefined;
-        resolve(false);
-      }, timeoutMs);
-      // A pending drain timer alone must not keep the process alive.
-      timer.unref?.();
-      drainWaiter = () => {
-        clearTimeout(timer);
-        resolve(true);
-      };
-    });
-  };
-
-  const httpServer = http.createServer(async (req, res) => {
+  const handler = async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> => {
     // Request timeout protection: abort socket if read takes longer than requestTimeoutMs
     req.on("error", () => {});
-    if (isShuttingDown) {
+    if (isShuttingDown()) {
       if (!res.headersSent) {
         res.statusCode = 503;
         res.setHeader("Connection", "close");
@@ -594,10 +636,10 @@ export async function serveHttp(
     // so they never extend the drain budget.
     const trackForDrain = req.method === "POST" || req.method === "DELETE";
     const requestController = new AbortController();
-    if (trackForDrain) activeRequests.add(requestController);
+    if (trackForDrain) drain?.begin(requestController);
     res.once("close", () => {
       requestController.abort(new Error("HTTP connection closed"));
-      if (trackForDrain) completeRequest(requestController);
+      if (trackForDrain) drain?.end(requestController);
     });
 
     req.setTimeout(requestTimeoutMs, () => {
@@ -1080,10 +1122,7 @@ export async function serveHttp(
         method: req.method ?? "GET",
         headers: webHeaders,
         body: body ? new Uint8Array(body) : null,
-        signal: AbortSignal.any([
-          shutdownAbortController.signal,
-          requestController.signal,
-        ]),
+        signal: AbortSignal.any([shutdownSignal, requestController.signal]),
       });
 
       // Invoke MCP handler with authInfo pass-through
@@ -1123,7 +1162,181 @@ export async function serveHttp(
         );
       }
     }
+  };
+
+  return { handler, close: () => mcpHandler.close() };
+}
+
+/**
+ * Creates a framework-agnostic Node request handler that enforces the full
+ * ChainMcp HTTP policy: Host and Origin validation, CORS, inbound auth, body
+ * caps, request timeouts, OAuth resource metadata, health/readiness probes and
+ * the MCP endpoint itself.
+ *
+ * Use this for handler-only hosting (Vercel, Netlify, Cloud Run, tests) where
+ * nothing may call the listening server's listen(). Because no socket is bound,
+ * the endpoint is treated as publicly reachable: resolving the policy throws
+ * unless inbound auth is configured or allowUnauthenticatedHttp is set.
+ *
+ * Each invocation serves complete MCP exchanges on its own: the underlying
+ * handler is per-request, so no session state is retained between calls and
+ * instances are disposable.
+ */
+export function createMcpHttpHandler(
+  runtime: ToolRuntime,
+  options: McpServerOptions,
+  httpOptions: HttpServeOptions = {},
+): NodeMcpHttpHandler {
+  const policy = resolveHttpPolicy(httpOptions, {
+    host: httpOptions.host ?? "0.0.0.0",
+    port: httpOptions.port ?? 0,
+    kind: "handler",
   });
+
+  return createNodeRequestHandler(runtime, options, httpOptions, policy);
+}
+
+/**
+ * Starts an HTTP server supporting modern Streamable HTTP and SSE transports
+ * for Model Context Protocol clients.
+ */
+export async function serveHttp(
+  runtime: ToolRuntime,
+  options: McpServerOptions,
+  httpOptions: HttpServeOptions = {},
+): Promise<ConnectedHttpServer> {
+  const port = httpOptions.port ?? DEFAULT_PORT;
+  const host = httpOptions.host ?? DEFAULT_HOST;
+  const policy = resolveHttpPolicy(httpOptions, { host, port });
+  const {
+    mcpPath,
+    isAuthConfigured,
+    corsEnabled,
+    corsAllowedOrigins,
+    corsAllowCredentials,
+    effectiveAllowedHosts,
+    effectiveAllowedOrigins,
+    enableDnsRebinding,
+    requestTimeoutMs,
+    shutdownTimeoutMs,
+  } = policy;
+  const handleProcessSignals = httpOptions.handleProcessSignals ?? true;
+  // Resolve tool count for warning & posture
+  let toolCount = httpOptions.toolCount;
+  if (toolCount === undefined) {
+    try {
+      toolCount = runtime.listTools().length;
+    } catch {
+      toolCount = 0;
+    }
+  }
+
+  // Emit structured startup warning when listening unauthenticated
+  if (!isAuthConfigured) {
+    const warningMessage = `[SECURITY WARNING] HTTP server listening unauthenticated on http://${host}:${port}${mcpPath} (${toolCount} tool(s) exposed). Non-loopback binds and production environments must enforce authentication. Set "security.requireInboundAuth: true" and configure tokens, apiKeys, or jwt in "auth.inbound" to secure this server.`;
+    if (httpOptions.warn) {
+      httpOptions.warn(warningMessage, {
+        event: "unauthenticated_http_startup",
+        host,
+        port,
+        path: mcpPath,
+        toolCount,
+        configKey: "security.requireInboundAuth",
+      });
+    } else if (httpOptions.logger?.warn) {
+      httpOptions.logger.warn(warningMessage, {
+        event: "unauthenticated_http_startup",
+        host,
+        port,
+        path: mcpPath,
+        toolCount,
+        configKey: "security.requireInboundAuth",
+      });
+    } else {
+      console.warn(warningMessage);
+    }
+  }
+
+  // Log resolved security posture once at startup
+  const postureMeta = {
+    event: "security_posture",
+    inboundAuth: isAuthConfigured,
+    tenantMode: runtime.tenantMode ?? "single-tenant",
+    allowedHosts: effectiveAllowedHosts,
+    allowedOrigins: effectiveAllowedOrigins,
+    enableDnsRebindingProtection: enableDnsRebinding,
+    cors: {
+      enabled: corsEnabled,
+      allowedOrigins: corsAllowedOrigins,
+      allowCredentials: corsAllowCredentials,
+    },
+    host,
+    port,
+    path: mcpPath,
+  };
+  const postureMessage = `[SECURITY] HTTP security posture: inboundAuth=${isAuthConfigured ? "enabled" : "disabled"}, tenantMode=${postureMeta.tenantMode}, allowedHosts=[${effectiveAllowedHosts.join(", ")}], allowedOrigins=[${effectiveAllowedOrigins.join(", ")}], enableDnsRebindingProtection=${enableDnsRebinding}, cors=${corsEnabled ? `enabled (${corsAllowedOrigins.join(", ") || "none"})` : "disabled"}`;
+
+  if (httpOptions.info) {
+    httpOptions.info(postureMessage, postureMeta);
+  } else if (httpOptions.logger?.info) {
+    httpOptions.logger.info(postureMessage, postureMeta);
+  }
+
+  const server = createMcpServer(runtime, options);
+
+  let notifyClosed: (() => void) | undefined;
+  const closed = new Promise<void>((resolve) => {
+    notifyClosed = resolve;
+  });
+
+  let isShuttingDown = false;
+  const activeRequests = new Set<AbortController>();
+  const shutdownAbortController = new AbortController();
+  let drainWaiter: (() => void) | undefined;
+
+  const completeRequest = (controller: AbortController): void => {
+    if (!activeRequests.delete(controller)) return;
+    if (activeRequests.size === 0) {
+      const waiter = drainWaiter;
+      drainWaiter = undefined;
+      waiter?.();
+    }
+  };
+
+  const waitForDrain = (timeoutMs: number): Promise<boolean> => {
+    if (activeRequests.size === 0) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        drainWaiter = undefined;
+        resolve(false);
+      }, timeoutMs);
+      // A pending drain timer alone must not keep the process alive.
+      timer.unref?.();
+      drainWaiter = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+  };
+
+  const nodeHandler = createNodeRequestHandler(
+    runtime,
+    options,
+    httpOptions,
+    policy,
+    {
+      isShuttingDown: () => isShuttingDown,
+      shutdownSignal: shutdownAbortController.signal,
+      drain: {
+        begin: (controller) => {
+          activeRequests.add(controller);
+        },
+        end: completeRequest,
+      },
+    },
+  );
+
+  const httpServer = http.createServer(nodeHandler.handler);
 
   httpServer.requestTimeout = requestTimeoutMs;
 
@@ -1180,7 +1393,7 @@ export async function serveHttp(
       // 5. Tear down the protocol adapter and release runtime-owned resources
       // exactly once, after the last request has stopped using them.
       try {
-        await mcpHandler.close().catch(() => {});
+        await nodeHandler.close().catch(() => {});
       } catch {
         // Ignored: handler teardown errors should not block HTTP server closure
       }

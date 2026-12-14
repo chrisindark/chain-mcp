@@ -236,6 +236,70 @@ When deploying servers or the dynamic gateway over Streamable HTTP (`--transport
    - When `security.requireInboundAuth: true` is configured, an inbound verifier (`auth.inbound.tokens`, `apiKeys`, or `jwt`) must be present; starting with auth required but no verifier fails fast at startup.
    - When inbound authorizer is `scope`, an inbound verifier is mandatory; starting with a scope authorizer without a verifier fails fast at startup.
 
+### Serverless & Handler-Only Hosting
+
+Platforms that invoke a request handler instead of letting the process bind a
+port (Vercel, Netlify, Cloud Run, AWS Lambda) use
+`createMcpHttpHandler(runtime, options, httpOptions)` from
+`@chainmcp/server`. It returns `{ handler, close }`, where `handler(req, res)` is
+a plain Node request handler that applies the same policy as `serveHttp`:
+Host/Origin validation, CORS, inbound auth, the request body cap, request
+timeouts, OAuth protected-resource metadata, `/health`, `/livez`, `/readyz` and
+the MCP endpoint. It performs no `listen`, installs no process signal handlers
+and runs no drain phase.
+
+Handler-only hosting has no bind host, so it is treated as publicly reachable:
+policy resolution throws unless inbound authentication is configured
+(`verifier` plus `requireAuth: true`) or `allowUnauthenticatedHttp: true` is set
+explicitly. The same request-time guarantee applies: a verified credential that
+cannot resolve a tenant still returns `401` with `TENANT_REQUIRED`.
+
+Serving is per-request. The MCP transport creates a server instance per
+invocation, so no session state survives between calls and any instance can
+answer any request. Consequences to design around:
+
+- **Cold starts compile contracts.** Publishing a contract from an OpenAPI
+  source costs one compile per fresh instance. Build the handler once per
+  process (module scope, memoized promise) as the example below does.
+- **Local state is ephemeral.** In-memory revision registries, rate limiters and
+  caches reset with each instance and are not shared across concurrent ones.
+  PostgreSQL storage is not implemented, so a serverless deployment must stay
+  stateless (no revision registry, no admin Studio) until a shared driver
+  exists. See [`limitations.md`](limitations.md).
+- **Respect the platform budget.** Keep `requestTimeoutMs` below the platform's
+  function timeout (`maxDuration` on Vercel) so ChainMcp, not the platform,
+  returns the timeout error.
+- **Set the path you actually serve.** Vercel mounts Node functions under
+  `/api`, so the project sets `path: "/api/mcp"` rather than the default
+  `/mcp`.
+
+A complete deployment lives in
+[`examples/vercel-mcp`](../examples/vercel-mcp/README.md): the contract, handler
+builder and tests are in that package, and the repository root holds the two
+artifacts Vercel requires — `api/mcp.ts` (a two-line entry point) and
+`vercel.json` (build command and function limits). Because CLI deployments
+upload a single root directory, the repository root must be the Vercel project
+root for the workspace packages to be visible to the build.
+
+```bash
+# from the repository root
+vercel link --yes --project <project-name>
+vercel deploy --prod --yes
+```
+
+Configuration is environment-driven and validated at first request:
+
+- `CHAINMCP_INBOUND_TOKEN` — bearer token(s) MCP clients must present, comma
+  separated. Required unless the next variable is set.
+- `CHAINMCP_ALLOW_ANONYMOUS` — `true` serves without inbound auth. Demo use
+  only; the endpoint is public.
+- `PETSTORE_BASE_URL` — overrides the upstream base URL the compiled tools call.
+  The destination allowlist is derived from it, so SSRF protection follows the
+  configured host.
+
+Store tokens with `vercel env add CHAINMCP_INBOUND_TOKEN production` and
+redeploy; environment changes do not apply to existing deployments.
+
 ### Upstream Credentials
 
 Never hardcode credentials or secrets in `chainmcp.config.yaml` or repository files. Use:
