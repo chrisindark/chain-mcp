@@ -1,5 +1,38 @@
 # @chainmcp/cli
 
+## 0.9.0
+
+### Minor Changes
+
+- 5e2b00b: Add first-class operator revision control for the shared gateway registry. `chainmcp gateway revisions|activate|rollback|disable` lists persisted revisions, changes the shared active pointer, and disables a contract, and `@chainmcp/gateway` exports `activateStoredRevision`/`rollbackStoredRevision`/`disableStoredRevision` with the same lifecycle and tool-name collision checks as `ContractRegistry`. Requires `revisionRegistry.enabled`; handlers and credentials are never persisted.
+
+### Patch Changes
+
+- 4ba84cb: Raise analytics and CLI test coverage above the committed P1-4 floors so the CI coverage gate passes. Analytics now covers the console sink's pretty/default/fallback writers, `MemorySink` clear/find, asynchronous `MultiSink` rejection isolation, the MCP-method and GenAI span selectors, error/cache/token attribute mapping, and malformed OTLP envelopes. The CLI covers caller-abort during a remote spec fetch. Tests only; no runtime behavior changed.
+- 3c4cb63: List `chainmcp doctor` in `--help` so the configuration and auth-posture check is discoverable, and document both `chainmcp doctor` and `chainmcp eject`.
+- 4f6a3f0: Add opt-in content-addressed contract revision IDs (ADR 0035). `revisionIds: "content"` on `DynamicGateway`/`ContractRegistry`, or top-level `revisionIds` in `gateway.config.yaml`, derives the revision ID from contract content and policy, so independently bootstrapped replicas converge on one ID and reuse each other's revision-partitioned cache entries. Republishing unchanged content is idempotent; the default `"process"` strategy is unchanged.
+- 1df44e6: Add an opt-in persisted contract revision registry (ADR 0037). `DynamicGateway` accepts a `RevisionStore` and `revisionSyncIntervalMs`, and `KeyValueRevisionStore` stores revision records and active pointers through the existing `@chainmcp/storage` key-value layer. `syncRevisions()` applies another replica's activation, rollback, or disable to the local registry; executable handlers and upstream credentials stay process-local. `gateway.config.yaml` exposes `revisionRegistry.enabled`, `namespace`, and `syncIntervalMs`, requiring `revisionIds: "content"` and `storage.enabled: true`. The default remains a process-local registry.
+- Updated dependencies [4ba84cb]
+- Updated dependencies [5e2b00b]
+- Updated dependencies [bd79acc]
+- Updated dependencies [f711a16]
+- Updated dependencies [4f6a3f0]
+- Updated dependencies [1df44e6]
+- Updated dependencies [5c2a05f]
+  - @chainmcp/analytics@0.9.0
+  - @chainmcp/gateway@0.9.0
+  - @chainmcp/storage@0.9.0
+  - @chainmcp/config@0.9.0
+  - @chainmcp/json-navigation@0.9.0
+  - @chainmcp/server@0.9.0
+  - @chainmcp/admin@0.9.0
+  - @chainmcp/auth@0.9.0
+  - @chainmcp/compiler@0.9.0
+  - @chainmcp/core@0.9.0
+  - @chainmcp/declarative@0.9.0
+  - @chainmcp/executor@0.9.0
+  - @chainmcp/rate-limit@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes

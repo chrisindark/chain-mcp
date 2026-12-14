@@ -1,5 +1,22 @@
 # @chainmcp/gateway
 
+## 0.9.0
+
+### Minor Changes
+
+- 5e2b00b: Add first-class operator revision control for the shared gateway registry. `chainmcp gateway revisions|activate|rollback|disable` lists persisted revisions, changes the shared active pointer, and disables a contract, and `@chainmcp/gateway` exports `activateStoredRevision`/`rollbackStoredRevision`/`disableStoredRevision` with the same lifecycle and tool-name collision checks as `ContractRegistry`. Requires `revisionRegistry.enabled`; handlers and credentials are never persisted.
+- 4f6a3f0: Add opt-in content-addressed contract revision IDs (ADR 0035). `revisionIds: "content"` on `DynamicGateway`/`ContractRegistry`, or top-level `revisionIds` in `gateway.config.yaml`, derives the revision ID from contract content and policy, so independently bootstrapped replicas converge on one ID and reuse each other's revision-partitioned cache entries. Republishing unchanged content is idempotent; the default `"process"` strategy is unchanged.
+- 1df44e6: Add an opt-in persisted contract revision registry (ADR 0037). `DynamicGateway` accepts a `RevisionStore` and `revisionSyncIntervalMs`, and `KeyValueRevisionStore` stores revision records and active pointers through the existing `@chainmcp/storage` key-value layer. `syncRevisions()` applies another replica's activation, rollback, or disable to the local registry; executable handlers and upstream credentials stay process-local. `gateway.config.yaml` exposes `revisionRegistry.enabled`, `namespace`, and `syncIntervalMs`, requiring `revisionIds: "content"` and `storage.enabled: true`. The default remains a process-local registry.
+
+### Patch Changes
+
+- Updated dependencies [5c2a05f]
+  - @chainmcp/server@0.9.0
+  - @chainmcp/auth@0.9.0
+  - @chainmcp/compiler@0.9.0
+  - @chainmcp/core@0.9.0
+  - @chainmcp/executor@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes

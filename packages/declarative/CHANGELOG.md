@@ -1,5 +1,13 @@
 # @chainmcp/declarative
 
+## 0.9.0
+
+### Patch Changes
+
+- @chainmcp/compiler@0.9.0
+  - @chainmcp/core@0.9.0
+  - @chainmcp/executor@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes

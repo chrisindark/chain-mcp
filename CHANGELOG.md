@@ -4,7 +4,7 @@ All notable project changes are recorded here.
 
 The project is pre-release. Versions and release dates must reflect actual published artifacts.
 
-## Unreleased
+## 0.9.0 — 2026-12-14
 
 ### Added
 

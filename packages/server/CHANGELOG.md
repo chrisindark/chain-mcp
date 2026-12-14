@@ -1,5 +1,12 @@
 # @chainmcp/server
 
+## 0.9.0
+
+### Patch Changes
+
+- 5c2a05f: Bound result-handle retention under sustained load: expired blob payloads are pruned on write, evicted or expired handles delete their persisted payload, cache warming from storage respects the handle caps, and `serveHttp` builds one MCP server per session so concurrent sessions no longer fail with HTTP 500.
+- @chainmcp/core@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes

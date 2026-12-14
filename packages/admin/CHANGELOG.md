@@ -1,5 +1,26 @@
 # @chainmcp/admin
 
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [4ba84cb]
+- Updated dependencies [5e2b00b]
+- Updated dependencies [bd79acc]
+- Updated dependencies [f711a16]
+- Updated dependencies [4f6a3f0]
+- Updated dependencies [1df44e6]
+- Updated dependencies [5c2a05f]
+  - @chainmcp/analytics@0.9.0
+  - @chainmcp/gateway@0.9.0
+  - @chainmcp/storage@0.9.0
+  - @chainmcp/config@0.9.0
+  - @chainmcp/auth@0.9.0
+  - @chainmcp/compiler@0.9.0
+  - @chainmcp/core@0.9.0
+  - @chainmcp/declarative@0.9.0
+  - @chainmcp/executor@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes
