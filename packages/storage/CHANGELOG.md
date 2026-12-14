@@ -1,5 +1,17 @@
 # @chainmcp/storage
 
+## 0.9.0
+
+### Minor Changes
+
+- bd79acc: Add a versioned PostgreSQL schema migration runner (ADR 0036). `init()` applies an append-only ledger (`chainmcp_schema_migrations`) under a PostgreSQL advisory lock, records each migration atomically with a SHA-256 checksum, and verifies applied migrations on every start; the original schema is migration 1, so existing databases adopt the ledger in place. `runPostgresMigrations(pool)` is exported for release jobs or init containers. Applied migrations are immutable and there are no down migrations; SQLite remains unversioned.
+- f711a16: Add `PostgresStorageDriver` per ADR 0034: the same key-value, blob payload, and telemetry ring-buffer semantics as SQLite, backed by the optional `pg` peer dependency and created with idempotent DDL. `@chainmcp/config` gains `storage.driver: postgres` with a secret-resolved `storage.url`, `maxPoolSize`, and `ssl`, so `serve`, `studio`, and `eject` share one driver.
+
+### Patch Changes
+
+- 5c2a05f: Bound result-handle retention under sustained load: expired blob payloads are pruned on write, evicted or expired handles delete their persisted payload, cache warming from storage respects the handle caps, and `serveHttp` builds one MCP server per session so concurrent sessions no longer fail with HTTP 500.
+- @chainmcp/core@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes

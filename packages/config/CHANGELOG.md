@@ -1,5 +1,28 @@
 # @chainmcp/config
 
+## 0.9.0
+
+### Minor Changes
+
+- f711a16: Add `PostgresStorageDriver` per ADR 0034: the same key-value, blob payload, and telemetry ring-buffer semantics as SQLite, backed by the optional `pg` peer dependency and created with idempotent DDL. `@chainmcp/config` gains `storage.driver: postgres` with a secret-resolved `storage.url`, `maxPoolSize`, and `ssl`, so `serve`, `studio`, and `eject` share one driver.
+- 4f6a3f0: Add opt-in content-addressed contract revision IDs (ADR 0035). `revisionIds: "content"` on `DynamicGateway`/`ContractRegistry`, or top-level `revisionIds` in `gateway.config.yaml`, derives the revision ID from contract content and policy, so independently bootstrapped replicas converge on one ID and reuse each other's revision-partitioned cache entries. Republishing unchanged content is idempotent; the default `"process"` strategy is unchanged.
+- 1df44e6: Add an opt-in persisted contract revision registry (ADR 0037). `DynamicGateway` accepts a `RevisionStore` and `revisionSyncIntervalMs`, and `KeyValueRevisionStore` stores revision records and active pointers through the existing `@chainmcp/storage` key-value layer. `syncRevisions()` applies another replica's activation, rollback, or disable to the local registry; executable handlers and upstream credentials stay process-local. `gateway.config.yaml` exposes `revisionRegistry.enabled`, `namespace`, and `syncIntervalMs`, requiring `revisionIds: "content"` and `storage.enabled: true`. The default remains a process-local registry.
+
+### Patch Changes
+
+- Updated dependencies [4ba84cb]
+- Updated dependencies [bd79acc]
+- Updated dependencies [f711a16]
+- Updated dependencies [5c2a05f]
+  - @chainmcp/analytics@0.9.0
+  - @chainmcp/storage@0.9.0
+  - @chainmcp/json-navigation@0.9.0
+  - @chainmcp/auth@0.9.0
+  - @chainmcp/cache-redis@0.9.0
+  - @chainmcp/core@0.9.0
+  - @chainmcp/executor@0.9.0
+  - @chainmcp/rate-limit@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes

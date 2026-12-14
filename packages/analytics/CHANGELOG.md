@@ -1,5 +1,16 @@
 # @chainmcp/analytics
 
+## 0.9.0
+
+### Patch Changes
+
+- 4ba84cb: Raise analytics and CLI test coverage above the committed P1-4 floors so the CI coverage gate passes. Analytics now covers the console sink's pretty/default/fallback writers, `MemorySink` clear/find, asynchronous `MultiSink` rejection isolation, the MCP-method and GenAI span selectors, error/cache/token attribute mapping, and malformed OTLP envelopes. The CLI covers caller-abort during a remote spec fetch. Tests only; no runtime behavior changed.
+- Updated dependencies [bd79acc]
+- Updated dependencies [f711a16]
+- Updated dependencies [5c2a05f]
+  - @chainmcp/storage@0.9.0
+  - @chainmcp/core@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes
