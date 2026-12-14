@@ -594,6 +594,59 @@ to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
 
 ---
 
+### P1-10 — Curated multi-spec tool bundles (server + Studio)
+
+**Status: not started.** Requires [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
+to be accepted first. No bundle object exists today: curation is a per-contract
+`tools.exclude` list, the Studio has no OpenAPI intake, and `chainmcp eject`
+leaves with one contract at a time.
+
+**Problem.** The product is meant to give a coding agent a small, coherent tool
+surface. In practice a user with several OpenAPI documents must place each one
+in config, curate each contract separately with no view of the union, and merge
+exports by hand. There is no way to name a selection that spans specs, no
+guardrail that keeps it small, and no UI that lets a user pick operations from
+all of their APIs in one place.
+
+**Do**
+
+- Add the bundle object from ADR 0038 to `@chainmcp/admin` + `@chainmcp/gateway`:
+  tool references across contracts, optional prefix/rename/description override,
+  per-tool projection and cache policy, `maxTools` (default 40), content-addressed
+  revision IDs, and `draft | proposal | active | superseded | disabled` lifecycle
+  on the existing descriptor revision store.
+- Materialize an active bundle as `bundle:<id>` in the gateway, resolving each
+  tool to its source contract's registered handler. Fail closed on missing
+  sources, empty selections, oversized selections, and tool-name collisions.
+- Intersect destination allowlists across sources and surface the union of
+  required scopes at publish; reject `cache` on mutation-method tools.
+- Add spec intake (`POST /api/v1/tenants/{tenant}/specs`) for upload, pasted
+  body, and URL, compiled through `@chainmcp/compiler` in strict mode with the
+  existing size, timeout, and SSRF limits; return diagnostics verbatim.
+- Add the Studio workflow: sources, cross-source operation inventory with
+  duplicate detection, composer with live `tools/list` preview, budget counter
+  and estimated declaration token cost, publish/rollback (directly or as a HITL
+  proposal), and bundle-scoped snippets and eject.
+
+**Acceptance**
+
+- A user uploads two OpenAPI documents, selects a subset of operations across
+  them, and publishes one named bundle whose `tools/list` matches the preview
+  exactly.
+- Publishing over `maxTools`, with no tools, with a name collision, with a
+  missing source revision, or with `cache` on a `POST` fails with the documented
+  code and writes nothing.
+- A bundle cannot reach an upstream host outside the intersection of its
+  source allowlists.
+- Bundle revisions roll back, and with shared storage enabled converge across
+  replicas through the ADR 0037 sync path.
+- Disabled bundle tools are absent from `tools/list` and return `TOOL_NOT_FOUND`
+  when called directly.
+- `pnpm check` and `pnpm docs:check` pass; Studio, CLI, and meta-MCP surfaces
+  are documented.
+
+---
+
 ## P2 — Hardening and completeness
 
 ### P2-0 — Make CI report the truth and stop failing on toolchain drift
