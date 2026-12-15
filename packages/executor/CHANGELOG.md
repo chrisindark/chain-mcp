@@ -1,5 +1,13 @@
 # @chainmcp/executor
 
+## 0.10.0
+
+### Patch Changes
+
+- @chainmcp/auth@0.10.0
+  - @chainmcp/compiler@0.10.0
+  - @chainmcp/core@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes

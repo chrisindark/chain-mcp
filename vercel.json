@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build",
+  "functions": {
+    "api/mcp.ts": {
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "git": {
+    "deploymentEnabled": {
+      "*": false,
+      "**": false,
+      "master": true
+    }
+  }
+}

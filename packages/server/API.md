@@ -73,7 +73,26 @@ process signal handling can be disabled.
 `serveHttp(runtime, options, httpOptions)` starts an HTTP server supporting modern
 Streamable HTTP and SSE transports for Model Context Protocol clients.
 
-`HttpServeOptions`:
+`createMcpHttpHandler(runtime, options, httpOptions)` returns
+`{ handler, close }` for handler-only hosting (serverless functions, embedded
+frameworks, tests) where nothing may bind a socket. `handler(req, res)` applies
+exactly the same policy as `serveHttp` — Host and Origin validation, CORS,
+inbound auth, body caps, request timeouts, OAuth resource metadata, health and
+readiness probes, and the MCP endpoint — without `listen`, process signals or
+the drain phase. `close()` tears down the protocol adapter; the runtime is owned
+by the caller. Both entry points resolve their policy through
+`resolveHttpPolicy(httpOptions, { host, port, kind })`, which throws on an unsafe
+configuration before anything is served.
+
+Handler-only hosting binds nothing, so it is treated as publicly reachable:
+the endpoint is reachable from the internet by default. `createMcpHttpHandler`
+throws unless inbound auth is configured (`verifier` plus `requireAuth: true`)
+or `allowUnauthenticatedHttp: true` is set explicitly. Because no session state
+is retained between requests, every invocation must carry a complete MCP
+exchange; the transport never depends on a session created by an earlier
+invocation.
+
+`HttpServeOptions` (shared by both entry points):
 
 - `port` (`number`, optional; default `3333`): Port to listen on (use `0` for ephemeral port assignment).
 - `host` (`string`, optional; default `"127.0.0.1"`): Host interface to bind to.

@@ -4,6 +4,20 @@ All notable project changes are recorded here.
 
 The project is pre-release. Versions and release dates must reflect actual published artifacts.
 
+## 0.10.0 — 2026-12-15
+
+### Added
+
+- **Handler-only MCP HTTP entry point & Vercel deployment (`createMcpHttpHandler`):** `@chainmcp/server` now exports `createMcpHttpHandler` and `resolveHttpPolicy` for serverless functions and embedded frameworks without binding a socket or installing process signal handlers. It enforces the full `serveHttp` policy (Host/Origin validation, CORS, inbound auth, body caps, timeouts, `/health`/`/livez`/`/readyz` probes), serves per-request with no cross-invocation session state, and fails closed unless inbound authentication is configured or unauthenticated access is explicitly allowed. Added `api/mcp.ts`, `vercel.json` (restricted to `master` deployments), `docs/deployment.md` serverless guidance, and `examples/vercel-mcp`.
+
+### Documentation
+
+- **Curated multi-spec tool bundles architecture (ADR 0038):** Recorded `docs/adr/0038-curated-tool-bundles.md` and queued `P1-10` in `PRIORITIES.md`.
+
+### Security
+
+- **Dependency audit override:** Overrode `cross-spawn` to `>=7.1.1` in `pnpm-workspace.yaml` to resolve high/critical advisories (`<7.1.1`) in transitive tooling and `@modelcontextprotocol/client` dependencies.
+
 ## 0.9.0 — 2026-12-14
 
 ### Added

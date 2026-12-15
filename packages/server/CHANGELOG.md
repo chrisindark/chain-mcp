@@ -1,5 +1,20 @@
 # @chainmcp/server
 
+## 0.10.0
+
+### Minor Changes
+
+- 6f5f0a0: Add `createMcpHttpHandler` for handler-only hosting such as serverless
+  functions and embedded frameworks. It applies the full `serveHttp` policy (Host
+  and Origin validation, CORS, inbound auth, body caps, timeouts, probes) without
+  binding a socket or installing process signal handlers, shares policy
+  resolution through the new `resolveHttpPolicy`, and fails closed unless inbound
+  authentication is configured or unauthenticated access is explicitly allowed.
+
+### Patch Changes
+
+- @chainmcp/core@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes

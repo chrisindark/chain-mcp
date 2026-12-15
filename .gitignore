@@ -5,6 +5,7 @@ coverage/
 .turbo/
 .DS_Store
 .env
-.env.*
+.env*
 !.env.example
 pnpm-debug.log*
+.vercel

@@ -1,5 +1,16 @@
 # @chainmcp/gateway
 
+## 0.10.0
+
+### Patch Changes
+
+- Updated dependencies [6f5f0a0]
+  - @chainmcp/server@0.10.0
+  - @chainmcp/auth@0.10.0
+  - @chainmcp/compiler@0.10.0
+  - @chainmcp/core@0.10.0
+  - @chainmcp/executor@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes
