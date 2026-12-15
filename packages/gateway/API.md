@@ -183,6 +183,21 @@ export interface DynamicGatewayOptions {
 }
 ```
 
+### Curated bundles (ADR 0038)
+
+`publishBundle({ tenantId, id, tools, maxTools?, autoActivate? })` resolves a
+selection of `{ contract, tool, revisionId?, name?, prefix?, description?,
+projection?, cache? }` references across contracts of one tenant and publishes
+the derived contract `bundle:<id>`. Bundle tools delegate to the source
+revision's handlers; the resolved selection and pinned source revision IDs are
+stored in `metadata.bundle` (`BundleDefinition`). The source destination
+allowlists are intersected, required scopes are unioned, and limits take the
+tightest value. Publishing fails closed with `BUNDLE_EMPTY`, `BUNDLE_TOO_LARGE`,
+`BUNDLE_SOURCE_MISSING`, `TOOL_NAME_COLLISION`, `DESTINATION_INVALID`, or
+`POLICY_VIOLATION` (nested bundle, cache override on a tool that is not
+provably read-only). Bundle revisions use the same activate, disable, rollback,
+audit and shared `RevisionStore` paths as ordinary contracts.
+
 ### Classes and Functions
 
 ```ts
@@ -238,11 +253,24 @@ export function disableStoredRevision(
   options: StoredRevisionDisableOptions,
 ): Promise<StoredRevisionTransitionResult>;
 
+export const BUNDLE_CONTRACT_PREFIX: "bundle:";
+export const DEFAULT_BUNDLE_MAX_TOOLS: 40;
+export function bundleContractName(bundleId: string): string;
+export function isBundleContractName(contractName: string): boolean;
+export function readBundleDefinition(
+  revision: Pick<ContractRevision, "metadata">,
+): BundleDefinition | undefined;
+export function resolveBundleSelection(
+  registry: ContractRegistry,
+  options: PublishBundleOptions,
+): ResolvedBundleSelection;
+
 export class DynamicGateway implements ToolRuntime {
   readonly tenantMode: "multi-tenant";
   constructor(options?: DynamicGatewayOptions);
   getRegistry(): ContractRegistry;
   publishContract(options: PublishContractOptions): Promise<ContractRevision>;
+  publishBundle(options: PublishBundleOptions): Promise<ContractRevision>;
   publishProxyContract(
     options: PublishProxyContractOptions,
   ): Promise<ContractRevision>;

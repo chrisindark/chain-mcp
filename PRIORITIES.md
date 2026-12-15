@@ -596,10 +596,18 @@ to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
 
 ### P1-10 — Curated multi-spec tool bundles (server + Studio)
 
-**Status: not started.** Requires [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
-to be accepted first. No bundle object exists today: curation is a per-contract
-`tools.exclude` list, the Studio has no OpenAPI intake, and `chainmcp eject`
-leaves with one contract at a time.
+**Status: in progress (2026-12-15).** [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
+is accepted. Done: the bundle core in `@chainmcp/gateway`
+(`DynamicGateway.publishBundle`, `resolveBundleSelection`, `bundle:<id>`
+materialization, `maxTools` default 40, name-collision and empty/oversized/
+missing-source/allowlist-intersection guardrails, cache override rejected unless
+the source method is provably read-only) and the admin API routes
+(`GET/POST /api/v1/tenants/{tenant}/bundles`, `GET .../{id}`, and
+`activate`/`rollback`/`disable`), with tests in
+`packages/gateway/tests/bundles.test.ts` and
+`packages/admin/tests/bundles.test.ts`. Remaining: spec intake, the Studio
+bundle workflow, bundle-scoped snippets/eject, HITL proposals for bundles, and
+meta-MCP/CLI adapters.
 
 **Problem.** The product is meant to give a coding agent a small, coherent tool
 surface. In practice a user with several OpenAPI documents must place each one

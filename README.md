@@ -105,6 +105,7 @@ the tool inventory. The full literal sequence above is executed end to end by
 - **Contract compilation and execution:** OpenAPI 3.x to MCP tool definitions with bounded upstream HTTP.
 - **Generated servers:** Portable projects that run independently.
 - **Dynamic gateway:** Load and serve multiple versioned API contracts.
+- **Curated tool bundles:** Named, revisioned selections of tools drawn from several contracts, served as one small surface (`bundle:<id>`) with allowlist intersection and a `maxTools` guardrail.
 - **Token accounting:** Resource-bounded execution with token budgets; counts are labeled estimates unless an exact tokenizer module or factory is configured.
 - **Smart caching:** TTLs, authorization-aware cache keys, and response projection.
 - **Authentication:** Separate inbound MCP authorization from upstream API credentials.

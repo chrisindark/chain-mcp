@@ -103,19 +103,25 @@ All API routes are under `/api/v1` and require
 `Authorization: Bearer <token>`, except `GET /api/v1` and `GET /api/v1/healthz`.
 Request bodies must be `application/json` and are capped at 1 MiB by default.
 
-| Method | Route                                                                | Purpose                                                    |
-| ------ | -------------------------------------------------------------------- | ---------------------------------------------------------- |
-| GET    | `/`                                                                  | Operator console (static assets under `/ui/`)              |
-| GET    | `/api/v1`                                                            | Service metadata and route list                            |
-| GET    | `/api/v1/healthz`                                                    | Liveness check                                             |
-| GET    | `/api/v1/contracts`                                                  | Bound contracts visible to the token                       |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools with revisions and required scopes            |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                                           |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One stored revision with its descriptor documents          |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors and return diagnostics                |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and return the lowered static request             |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/publish`              | Publish the descriptor set and activate the new revision   |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored revision (`{ "revisionId": "dset_…" }`) |
+| Method | Route                                                                | Purpose                                                                      |
+| ------ | -------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| GET    | `/`                                                                  | Operator console (static assets under `/ui/`)                                |
+| GET    | `/api/v1`                                                            | Service metadata and route list                                              |
+| GET    | `/api/v1/healthz`                                                    | Liveness check                                                               |
+| GET    | `/api/v1/contracts`                                                  | Bound contracts visible to the token                                         |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools with revisions and required scopes                              |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                                                             |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One stored revision with its descriptor documents                            |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors and return diagnostics                                  |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and return the lowered static request                               |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/publish`              | Publish the descriptor set and activate the new revision                     |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored revision (`{ "revisionId": "dset_…" }`)                   |
+| GET    | `/api/v1/tenants/{tenant}/bundles`                                   | List curated bundles for the tenant                                          |
+| POST   | `/api/v1/tenants/{tenant}/bundles`                                   | Publish a curated bundle (`{ "id", "tools", "maxTools?", "autoActivate?" }`) |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}`                              | Bundle tools, destination, scopes, and revision history                      |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)                     |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`)                 |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle                                                           |
 
 Descriptor submissions use one shape:
 

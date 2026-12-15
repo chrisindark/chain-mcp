@@ -25,6 +25,11 @@ import {
 } from "@chainmcp/declarative";
 import { createUpstreamExecutor } from "@chainmcp/executor";
 import {
+  BUNDLE_CONTRACT_PREFIX,
+  bundleContractName,
+  isBundleContractName,
+  readBundleDefinition,
+  type BundleToolReference,
   type ContractRevision,
   type DynamicGateway,
   GatewayError,
@@ -49,6 +54,10 @@ import {
   MAX_DECLARATIVE_ADMIN_REQUEST_BYTES,
   type DeclarativeAdminAuditEvent,
   type DeclarativeAdminAuditEventType,
+  type DeclarativeAdminBundleDetail,
+  type DeclarativeAdminBundleRevisionSummary,
+  type DeclarativeAdminBundleStatus,
+  type DeclarativeAdminBundleSummary,
   type DeclarativeAdminContractBinding,
   type DeclarativeAdminOptions,
   type DeclarativeAdminPublishedRevision,
@@ -991,6 +1000,12 @@ export class DeclarativeAdmin {
           "POST /api/v1/tenants/{tenant}/contracts/{contract}/preview",
           "POST /api/v1/tenants/{tenant}/contracts/{contract}/publish",
           "POST /api/v1/tenants/{tenant}/contracts/{contract}/rollback",
+          "GET /api/v1/tenants/{tenant}/bundles",
+          "POST /api/v1/tenants/{tenant}/bundles",
+          "GET /api/v1/tenants/{tenant}/bundles/{id}",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/activate",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/rollback",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/disable",
         ],
       });
     }
@@ -1351,6 +1366,21 @@ export class DeclarativeAdmin {
     }
 
     if (
+      segments.length >= 3 &&
+      segments[0] === "tenants" &&
+      segments[2] === "bundles"
+    ) {
+      return await this.handleBundleRoutes(
+        request,
+        url,
+        segments.slice(3),
+        segments[1] ?? "",
+        principal,
+        route,
+      );
+    }
+
+    if (
       segments.length < 4 ||
       segments[0] !== "tenants" ||
       segments[2] !== "contracts"
@@ -1609,6 +1639,266 @@ export class DeclarativeAdmin {
     } catch (error) {
       throw mapStoreFailure(error);
     }
+  }
+
+  private async handleBundleRoutes(
+    request: Request,
+    _url: URL,
+    rest: readonly string[],
+    tenantId: string,
+    principal: DeclarativeAdminPrincipal,
+    route: string,
+  ): Promise<Response> {
+    assertTenantAllowed(principal, tenantId);
+
+    if (rest.length === 0) {
+      assertMethod(request, ["GET", "POST"]);
+      if (request.method === "GET") {
+        const bundles: DeclarativeAdminBundleSummary[] = this.listBundleIds(
+          tenantId,
+        )
+          .map((id) => this.describeBundle(tenantId, id))
+          .filter(
+            (bundle): bundle is DeclarativeAdminBundleDetail =>
+              bundle !== undefined,
+          )
+          .map((bundle) => ({
+            id: bundle.id,
+            tenantId: bundle.tenantId,
+            contractName: bundle.contractName,
+            status: bundle.status,
+            ...(bundle.activeRevisionId !== undefined
+              ? { activeRevisionId: bundle.activeRevisionId }
+              : {}),
+            latestRevisionId: bundle.latestRevisionId,
+            toolCount: bundle.toolCount,
+            tools: bundle.tools,
+            destination: bundle.destination,
+            requiredScopes: bundle.requiredScopes,
+          }));
+        return jsonResponse(200, { bundles, count: bundles.length });
+      }
+      return await this.handleBundlePublish(
+        request,
+        tenantId,
+        principal,
+        route,
+      );
+    }
+
+    const bundleId = rest[0] ?? "";
+    if (rest.length === 1) {
+      assertMethod(request, ["GET"]);
+      const bundle = this.describeBundle(tenantId, bundleId);
+      if (!bundle) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_UNKNOWN",
+          404,
+          `No bundle '${bundleId}' exists for tenant '${tenantId}'`,
+        );
+      }
+      return jsonResponse(200, bundle);
+    }
+
+    if (
+      rest.length === 2 &&
+      (rest[1] === "activate" || rest[1] === "rollback")
+    ) {
+      assertMethod(request, ["POST"]);
+      this.requireBundle(tenantId, bundleId);
+      const revisionId = readGatewayRevisionId(
+        await readJsonBody(request, this.#maxRequestBytes),
+      );
+      const contractName = bundleContractName(bundleId);
+      let revision: ContractRevision;
+      try {
+        revision =
+          rest[1] === "activate"
+            ? await this.#gateway.activateRevision(
+                tenantId,
+                contractName,
+                revisionId,
+              )
+            : await this.#gateway.rollbackContract(
+                tenantId,
+                contractName,
+                revisionId,
+              );
+      } catch (error) {
+        throw mapGatewayFailure(error);
+      }
+      const bundle = this.requireBundle(tenantId, bundleId);
+      await this.emitAudit({
+        type:
+          rest[1] === "activate"
+            ? "admin_bundle_activate"
+            : "admin_bundle_rollback",
+        timestamp: this.#now(),
+        route,
+        tokenId: principal.tokenId,
+        tenantId,
+        contractName,
+        gatewayRevisionId: revision.revisionId,
+        toolCount: revision.tools.length,
+      });
+      return jsonResponse(200, bundle);
+    }
+
+    if (rest.length === 2 && rest[1] === "disable") {
+      assertMethod(request, ["POST"]);
+      this.requireBundle(tenantId, bundleId);
+      const contractName = bundleContractName(bundleId);
+      let revision: ContractRevision;
+      try {
+        revision = await this.#gateway.disableContract(tenantId, contractName);
+      } catch (error) {
+        throw mapGatewayFailure(error);
+      }
+      const bundle = this.requireBundle(tenantId, bundleId);
+      await this.emitAudit({
+        type: "admin_bundle_disable",
+        timestamp: this.#now(),
+        route,
+        tokenId: principal.tokenId,
+        tenantId,
+        contractName,
+        gatewayRevisionId: revision.revisionId,
+        toolCount: revision.tools.length,
+      });
+      return jsonResponse(200, bundle);
+    }
+
+    throw routeNotFound(request);
+  }
+
+  private async handleBundlePublish(
+    request: Request,
+    tenantId: string,
+    principal: DeclarativeAdminPrincipal,
+    route: string,
+  ): Promise<Response> {
+    const input = readBundlePublishInput(
+      await readJsonBody(request, this.#maxRequestBytes),
+    );
+    let revision: ContractRevision;
+    try {
+      revision = await this.#gateway.publishBundle({ tenantId, ...input });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const bundle = this.requireBundle(tenantId, input.id);
+    await this.emitAudit({
+      type: "admin_bundle_publish",
+      timestamp: this.#now(),
+      route,
+      tokenId: principal.tokenId,
+      tenantId,
+      contractName: bundle.contractName,
+      gatewayRevisionId: revision.revisionId,
+      toolCount: revision.tools.length,
+    });
+    return jsonResponse(201, bundle);
+  }
+
+  private requireBundle(
+    tenantId: string,
+    bundleId: string,
+  ): DeclarativeAdminBundleDetail {
+    const bundle = this.describeBundle(tenantId, bundleId);
+    if (!bundle) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_UNKNOWN",
+        404,
+        `No bundle '${bundleId}' exists for tenant '${tenantId}'`,
+      );
+    }
+    return bundle;
+  }
+
+  private listBundleIds(tenantId: string): readonly string[] {
+    const ids = new Set<string>();
+    for (const contract of this.#gateway.getRegistry().listContracts()) {
+      if (
+        contract.tenantId === tenantId &&
+        isBundleContractName(contract.contractName)
+      ) {
+        ids.add(contract.contractName.slice(BUNDLE_CONTRACT_PREFIX.length));
+      }
+    }
+    return [...ids].sort();
+  }
+
+  private describeBundle(
+    tenantId: string,
+    bundleId: string,
+  ): DeclarativeAdminBundleDetail | undefined {
+    const registry = this.#gateway.getRegistry();
+    const contractName = bundleContractName(bundleId);
+    const revisions = registry.listRevisions(tenantId, contractName);
+    if (revisions.length === 0) return undefined;
+    const active = registry.getActiveRevision(tenantId, contractName);
+    const latest = revisions[revisions.length - 1]!;
+    const representative = active ?? latest;
+    const definition =
+      readBundleDefinition(representative) ?? readBundleDefinition(latest);
+    const tools = (definition?.tools ?? []).map((entry) => {
+      const sourceRevision = registry.getRevision(entry.revisionId);
+      const sourceTool = sourceRevision?.tools.find(
+        (candidate) => candidate.name === entry.tool,
+      );
+      return {
+        name: entry.name,
+        description: entry.description ?? sourceTool?.description ?? "",
+        sourceContract: entry.contract,
+        sourceTool: entry.tool,
+        sourceRevisionId: entry.revisionId,
+        requiredScopes: [...(sourceTool?.operation.requiredScopes ?? [])],
+      };
+    });
+    const status: DeclarativeAdminBundleStatus = active
+      ? "active"
+      : revisions.some((revision) => revision.status === "disabled")
+        ? "disabled"
+        : "draft";
+    const revisionSummaries: DeclarativeAdminBundleRevisionSummary[] =
+      revisions.map((revision) => {
+        const revisionDefinition = readBundleDefinition(revision);
+        return {
+          revisionId: revision.revisionId,
+          createdAt: revision.createdAt,
+          status: revision.status,
+          toolCount: revision.tools.length,
+          toolNames: revision.tools.map((tool) => tool.name),
+          sourceRevisionIds: [
+            ...new Set(
+              (revisionDefinition?.tools ?? []).map(
+                (entry) => entry.revisionId,
+              ),
+            ),
+          ],
+          destination: {
+            baseUrl: revision.destinationPolicy.baseUrl,
+            allowedHosts: [...revision.destinationPolicy.allowedHosts],
+          },
+          requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
+        };
+      });
+    return {
+      id: bundleId,
+      tenantId,
+      contractName,
+      status,
+      ...(active ? { activeRevisionId: active.revisionId } : {}),
+      latestRevisionId: latest.revisionId,
+      toolCount: tools.length,
+      tools,
+      destination: {
+        baseUrl: representative.destinationPolicy.baseUrl,
+        allowedHosts: [...representative.destinationPolicy.allowedHosts],
+      },
+      requiredScopes: [...(representative.authConfig?.requiredScopes ?? [])],
+      revisions: revisionSummaries,
+    };
   }
 
   private async handleValidate(
@@ -2953,7 +3243,10 @@ function mapGatewayFailure(error: unknown): DeclarativeAdminError {
         : error.code === "REVISION_CONFLICT" ||
             error.code === "POLICY_VIOLATION" ||
             error.code === "TENANT_MISMATCH" ||
-            error.code === "INVALID_REVISION_STATE"
+            error.code === "INVALID_REVISION_STATE" ||
+            error.code === "BUNDLE_EMPTY" ||
+            error.code === "BUNDLE_TOO_LARGE" ||
+            error.code === "TOOL_NAME_COLLISION"
           ? 409
           : error.code === "COMPILATION_FAILED"
             ? 422
@@ -2969,6 +3262,164 @@ function mapGatewayFailure(error: unknown): DeclarativeAdminError {
     500,
     "The contract could not be published",
   );
+}
+
+function readGatewayRevisionId(body: unknown): string {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Request body must be a JSON object",
+    );
+  }
+  const revisionId = (body as { revisionId?: unknown }).revisionId;
+  if (
+    typeof revisionId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(revisionId)
+  ) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Request body must contain a bundle 'revisionId'",
+    );
+  }
+  return revisionId;
+}
+
+function readBundlePublishInput(body: unknown): {
+  readonly id: string;
+  readonly tools: readonly BundleToolReference[];
+  readonly maxTools?: number | undefined;
+  readonly autoActivate?: boolean | undefined;
+} {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Request body must be a JSON object",
+    );
+  }
+  const record = body as Record<string, unknown>;
+  const id = record.id;
+  if (typeof id !== "string" || id.trim().length === 0) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Request body must contain a non-empty 'id'",
+    );
+  }
+  const rawTools = record.tools;
+  if (!Array.isArray(rawTools)) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Request body must contain a 'tools' array",
+    );
+  }
+  const tools: BundleToolReference[] = rawTools.map((entry, index) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        `Bundle tool reference ${index} must be an object`,
+      );
+    }
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.contract !== "string" || raw.contract.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        `Bundle tool reference ${index} requires a non-empty 'contract'`,
+      );
+    }
+    if (typeof raw.tool !== "string" || raw.tool.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        `Bundle tool reference ${index} requires a non-empty 'tool'`,
+      );
+    }
+    const parsed: Record<string, unknown> = {
+      contract: raw.contract,
+      tool: raw.tool,
+    };
+    for (const key of [
+      "revisionId",
+      "name",
+      "prefix",
+      "description",
+    ] as const) {
+      const value = raw[key];
+      if (value === undefined) continue;
+      if (typeof value !== "string") {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          `Bundle tool reference ${index} '${key}' must be a string`,
+        );
+      }
+      parsed[key] = value;
+    }
+    if (raw.projection !== undefined) {
+      try {
+        assertFieldSelection(raw.projection);
+      } catch (error) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          `Bundle tool reference ${index} has an invalid projection: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      parsed.projection = raw.projection;
+    }
+    if (raw.cache !== undefined) {
+      const cache = raw.cache as { ttlSeconds?: unknown } | null;
+      if (
+        typeof cache !== "object" ||
+        cache === null ||
+        typeof cache.ttlSeconds !== "number"
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          `Bundle tool reference ${index} 'cache' must be an object with numeric ttlSeconds`,
+        );
+      }
+      parsed.cache = raw.cache;
+    }
+    return parsed as unknown as BundleToolReference;
+  });
+
+  const input: {
+    id: string;
+    tools: readonly BundleToolReference[];
+    maxTools?: number;
+    autoActivate?: boolean;
+  } = { id, tools };
+  if (record.maxTools !== undefined) {
+    if (
+      typeof record.maxTools !== "number" ||
+      !Number.isInteger(record.maxTools)
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "'maxTools' must be an integer",
+      );
+    }
+    input.maxTools = record.maxTools;
+  }
+  if (record.autoActivate !== undefined) {
+    if (typeof record.autoActivate !== "boolean") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "'autoActivate' must be a boolean",
+      );
+    }
+    input.autoActivate = record.autoActivate;
+  }
+  return input;
 }
 
 function readRevisionId(body: unknown): string {

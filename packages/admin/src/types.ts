@@ -80,7 +80,11 @@ export type DeclarativeAdminAuditEventType =
   | "admin_request_rejected"
   | "admin_proposal_created"
   | "admin_proposal_approved"
-  | "admin_proposal_rejected";
+  | "admin_proposal_rejected"
+  | "admin_bundle_publish"
+  | "admin_bundle_activate"
+  | "admin_bundle_rollback"
+  | "admin_bundle_disable";
 
 /**
  * Structured admin audit record. It never contains bearer tokens, descriptor
@@ -165,6 +169,7 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_ROUTE_NOT_FOUND"
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
+  | "ADMIN_BUNDLE_UNKNOWN"
   | "ADMIN_TOOL_NOT_FOUND"
   | "ADMIN_REQUEST_INVALID"
   | "ADMIN_REQUEST_TOO_LARGE"
@@ -472,6 +477,52 @@ export interface ProposalDiffReport {
   readonly changedToolsCount: number;
   readonly estimatedTotalTokensSavedPerCall: number;
   readonly toolDiffs: readonly ProposalToolDiff[];
+}
+
+/** One selected tool in a curated bundle (ADR 0038). */
+export interface DeclarativeAdminBundleToolSummary {
+  readonly name: string;
+  readonly description: string;
+  readonly sourceContract: string;
+  readonly sourceTool: string;
+  readonly sourceRevisionId: string;
+  readonly requiredScopes: readonly string[];
+}
+
+export interface DeclarativeAdminBundleRevisionSummary {
+  readonly revisionId: string;
+  readonly createdAt: number;
+  readonly status: ContractRevisionStatus;
+  readonly toolCount: number;
+  readonly toolNames: readonly string[];
+  readonly sourceRevisionIds: readonly string[];
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+  };
+  readonly requiredScopes: readonly string[];
+}
+
+export type DeclarativeAdminBundleStatus = "draft" | "active" | "disabled";
+
+export interface DeclarativeAdminBundleSummary {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly status: DeclarativeAdminBundleStatus;
+  readonly activeRevisionId?: string | undefined;
+  readonly latestRevisionId: string;
+  readonly toolCount: number;
+  readonly tools: readonly DeclarativeAdminBundleToolSummary[];
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+  };
+  readonly requiredScopes: readonly string[];
+}
+
+export interface DeclarativeAdminBundleDetail extends DeclarativeAdminBundleSummary {
+  readonly revisions: readonly DeclarativeAdminBundleRevisionSummary[];
 }
 
 export interface DeclarativeAdminRestoreEntry {

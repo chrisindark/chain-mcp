@@ -36,6 +36,8 @@ export interface RollbackResult {
 }
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+/** Contract names allow `:` so derived bundle contracts can be `bundle:<id>`. */
+const CONTRACT_NAME_REGEX = /^[a-zA-Z0-9_:-]{1,64}$/;
 
 function digestPrefix(basis: string): string {
   return createHash("sha256").update(basis).digest("hex").slice(0, 16);
@@ -496,10 +498,10 @@ export class ContractRegistry {
   }
 
   private assertContractName(name: unknown): asserts name is string {
-    if (typeof name !== "string" || !NAME_REGEX.test(name)) {
+    if (typeof name !== "string" || !CONTRACT_NAME_REGEX.test(name)) {
       throw new GatewayError(
         "POLICY_VIOLATION",
-        `Contract name '${String(name)}' is invalid. Must be 1-64 alphanumeric characters, hyphens, or underscores`,
+        `Contract name '${String(name)}' is invalid. Must be 1-64 alphanumeric characters, hyphens, underscores, or colons`,
       );
     }
   }
