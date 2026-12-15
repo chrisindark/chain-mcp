@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-The latest published npm release under the `@chainmcp` scope is `0.6.0`. This repository is on `0.9.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.6.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
+The latest published npm release under the `@chainmcp` scope is `0.6.0`. This repository is on `0.10.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.6.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
@@ -161,7 +161,7 @@ These are initial architectural choices and may change through documented archit
 
 ## Project status
 
-ChainMcp is pre-1.0 (currently version `0.9.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
+ChainMcp is pre-1.0 (currently version `0.10.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
 
 The repository contains 16 workspace packages:
 

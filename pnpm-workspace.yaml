@@ -7,3 +7,4 @@ allowBuilds:
 
 overrides:
   tinypool: ">=2.1.2"
+  cross-spawn: "^7.1.1"

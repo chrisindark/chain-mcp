@@ -1,5 +1,19 @@
 # @chainmcp/admin
 
+## 0.10.0
+
+### Patch Changes
+
+- @chainmcp/gateway@0.10.0
+  - @chainmcp/analytics@0.10.0
+  - @chainmcp/auth@0.10.0
+  - @chainmcp/compiler@0.10.0
+  - @chainmcp/config@0.10.0
+  - @chainmcp/core@0.10.0
+  - @chainmcp/declarative@0.10.0
+  - @chainmcp/executor@0.10.0
+  - @chainmcp/storage@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes
