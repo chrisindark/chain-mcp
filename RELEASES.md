@@ -44,7 +44,7 @@ Versioning is managed with [Changesets](https://github.com/changesets/changesets
 ## Release checklist
 
 - [ ] Relevant roadmap acceptance criteria are met across all milestones (Milestones 0–9 verified; Milestone 10 gates prepared but release withheld, see [Release status](#release-status); the supported-version matrix is documented, but as a pre-1.0 intended-support document—not a published 1.0 guarantee—until a `1.0.0` artifact ships).
-- [x] Every releasable change has a changeset, and pending changesets are applied (version 0.11.0 published; provenance attestations apply from the next release).
+- [x] Every releasable change has a changeset, and pending changesets are applied (version 0.11.1 published to npm via the release workflow).
 - [x] Root and package versions match (`pnpm version:check`).
 - [x] Changelog and release notes are updated (`CHANGELOG.md`).
 - [x] Documentation, supported version matrix, and migration/rollback notes are complete (`docs/supported-versions.md`, `docs/migration-and-rollback.md`).
@@ -53,7 +53,7 @@ Versioning is managed with [Changesets](https://github.com/changesets/changesets
 - [x] Dependency audit and license scans pass (`pnpm audit --audit-level=high`, `pnpm sbom:check`).
 - [x] Security review covers auth, caching, SSRF prevention, tenant isolation, and error classification (`docs/risk-register.md`).
 - [x] Software bill of materials (SBOM) is generated in CycloneDX 1.5 JSON (`scripts/generate-sbom.mjs`).
-- [x] Artifacts have npm provenance configured in release workflow (`NPM_CONFIG_PROVENANCE: true`).
+- [x] Artifacts have npm provenance configured (`provenance=true` in `.npmrc`, which the Changesets pnpm publish path actually honors, plus `id-token: write` for OIDC; the `NPM_CONFIG_PROVENANCE` env var alone is ignored by that path).
 - [x] Rollback and troubleshooting procedures are documented (`docs/migration-and-rollback.md`, `docs/troubleshooting.md`).
 
 ## Version compatibility
