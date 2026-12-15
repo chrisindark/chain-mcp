@@ -1,5 +1,13 @@
 # @chainmcp/json-navigation
 
+## 0.11.3
+
+### Patch Changes
+
+- Updated dependencies [2375a36]
+  - @chainmcp/core@0.11.3
+  - @chainmcp/storage@0.11.3
+
 ## 0.11.2
 
 ### Patch Changes
