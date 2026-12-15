@@ -80,17 +80,20 @@ jobs:
       # does not reliably set its `published` output (observed on the
       # 0.11.1 publish run), so gate on ground truth instead — the root
       # version must exist on npm and must not already have a release.
-      # Read the version from the committed tree, not the worktree: on
-      # version-PR creation runs the action's version command has
-      # already bumped package.json in the runner, which would make
-      # this step wait for a version that does not exist yet. The
-      # retry window absorbs npm registry propagation lag (observed
-      # up to ~9 minutes); re-dispatching the workflow also retries.
+      # Read the version from the pushed commit (github.sha), not the
+      # worktree or HEAD: on version-PR creation runs the action bumps
+      # package.json in the runner and switches HEAD to the version
+      # branch, so HEAD:package.json already shows the unpublished
+      # next version (observed on run 49597943106, which then burned
+      # the full retry window). The retry window absorbs npm registry
+      # propagation lag (observed up to ~9 minutes); re-dispatching
+      # the workflow also retries.
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          version="$(git show HEAD:package.json | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")"
+          version="$(git show "${COMMIT_SHA}:package.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")"
           tag="v${version}"
           if gh release view "${tag}" >/dev/null 2>&1; then
             echo "GitHub release ${tag} already exists; skipping."
