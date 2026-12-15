@@ -53,7 +53,7 @@ Versioning is managed with [Changesets](https://github.com/changesets/changesets
 - [x] Dependency audit and license scans pass (`pnpm audit --audit-level=high`, `pnpm sbom:check`).
 - [x] Security review covers auth, caching, SSRF prevention, tenant isolation, and error classification (`docs/risk-register.md`).
 - [x] Software bill of materials (SBOM) is generated in CycloneDX 1.5 JSON (`scripts/generate-sbom.mjs`).
-- [x] Artifacts have npm provenance configured (`provenance=true` in `.npmrc`, which the Changesets pnpm publish path actually honors, plus `id-token: write` for OIDC; the `NPM_CONFIG_PROVENANCE` env var alone is ignored by that path).
+- [x] Artifacts have npm provenance configured (the release workflow publishes via `scripts/publish-packages.mjs`, which passes the `--provenance` flag pnpm actually honors, plus `id-token: write` for OIDC; `.npmrc`/env provenance values arrive as strings and are silently ignored upstream, and the Changesets pnpm publish path never sets the flag).
 - [x] Rollback and troubleshooting procedures are documented (`docs/migration-and-rollback.md`, `docs/troubleshooting.md`).
 
 ## Version compatibility

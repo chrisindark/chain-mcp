@@ -30,7 +30,7 @@
     "snapshot:update": "node scripts/check-schema-snapshots.mjs --update",
     "changeset": "changeset",
     "release:version": "changeset version && node scripts/sync-version.mjs",
-    "release:publish": "changeset publish",
+    "release:publish": "node scripts/publish-packages.mjs",
     "prepare": "husky"
   },
   "lint-staged": {
