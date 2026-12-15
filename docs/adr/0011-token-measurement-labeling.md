@@ -1,7 +1,7 @@
 # ADR 0011 — Token measurement labeling and tokenizer adapters
 
-- Status: proposed
-- Recorded: 2026-10-20
+- Status: accepted
+- Recorded: 2026-10-20 (accepted 2026-12-15)
 
 ## Context and problem
 

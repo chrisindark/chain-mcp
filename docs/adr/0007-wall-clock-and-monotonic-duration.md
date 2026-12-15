@@ -1,7 +1,7 @@
 # ADR 0007 — Wall clock for timestamps, monotonic clock for durations
 
-- Status: proposed
-- Recorded: 2026-10-19
+- Status: accepted
+- Recorded: 2026-10-19 (accepted 2026-12-15)
 
 ## Context and problem
 

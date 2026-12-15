@@ -1,7 +1,7 @@
 # ADR 0022: Configuration Wiring for Network Security, Upstream Credentials, and Rate Limiting
 
-- Status: proposed
-- Date: 2026-10-22
+- Status: accepted
+- Date: 2026-10-22 (accepted 2026-12-15)
 
 ## Context and problem
 

@@ -1,7 +1,7 @@
 # ADR 0010 — Runtime cache eligibility and partition binding
 
-- Status: proposed
-- Recorded: 2026-10-20
+- Status: accepted
+- Recorded: 2026-10-20 (accepted 2026-12-15)
 
 ## Context and problem
 

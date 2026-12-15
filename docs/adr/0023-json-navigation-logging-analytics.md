@@ -1,7 +1,7 @@
 # ADR 0023: Bounded JSON Navigation, Structured Logging, and OpenTelemetry Analytics
 
-- Status: proposed
-- Date: 2026-10-26
+- Status: accepted
+- Date: 2026-10-26 (accepted 2026-12-15)
 
 ## Context and problem
 

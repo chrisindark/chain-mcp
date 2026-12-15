@@ -1,7 +1,7 @@
 # ADR 0005 — Versioned, hashed cache keys
 
-- Status: proposed
-- Date: 2026-10-19
+- Status: accepted
+- Date: 2026-10-19 (accepted 2026-12-15)
 
 ## Context
 

@@ -1,7 +1,7 @@
 # ADR 0021: Authentication, Upstream Credentials, Encrypted Secret Storage, and Distributed Rate Limiting
 
-- Status: proposed
-- Date: 2026-10-22
+- Status: accepted
+- Date: 2026-10-22 (accepted 2026-12-15)
 - Amended: 2026-10-22 (implementation audit; see "Amendment: audit findings")
 
 ## Context and problem
