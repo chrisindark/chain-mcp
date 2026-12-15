@@ -36,6 +36,9 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+          # Required so setup-node writes the npm registry/token config that
+          # npm provenance (OIDC) publishing depends on.
+          registry-url: "https://registry.npmjs.org"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -66,4 +69,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
+
+      - name: Create GitHub release
+        if: steps.changesets.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.publishedPackages }}
+        run: |
+          version="$(printf '%s' "$PUBLISHED_PACKAGES" | node -e "let d = ''; process.stdin.on('data', (c) => { d += c; }).on('end', () => console.log(JSON.parse(d)[0].version));")"
+          tag="v${version}"
+          echo "Creating GitHub release ${tag}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            git push origin "refs/tags/${tag}"
+          fi
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "GitHub release ${tag} already exists; skipping."
+          else
+            gh release create "${tag}" --generate-notes --title "ChainMcp ${version}" dist/sbom.cdx.json
+          fi

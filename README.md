@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-The latest published npm release under the `@chainmcp` scope is `0.10.0`. This repository is on `0.11.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.10.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
+The latest published npm release under the `@chainmcp` scope is `0.11.0`, matching this repository. To run the current tree without the registry, use [Quick Start (Local Clone)](#quick-start-local-clone).
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
