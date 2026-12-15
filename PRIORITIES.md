@@ -1,8 +1,8 @@
 # ChainMcp Priorities — Local-First Path to 1.0
 
-**Status:** pre-1.0 (`0.10.0`)
+**Status:** pre-1.0 (`0.11.0`)
 **Baseline:** `pnpm check` green (format, lint, build, typecheck, all workspace tests, SBOM, version sync).
-**Scope:** all workspace packages and capabilities. The 0.10.0 release is prepared for publishing to the public npm registry under the `@chainmcp` scope.
+**Scope:** all workspace packages and capabilities. The 0.11.0 release is prepared for publishing to the public npm registry under the `@chainmcp` scope.
 
 This file replaces the open items that were previously spread across `ROADMAP.md`, the remediation plan, and the risk register. `ROADMAP.md` remains the historical delivery record; this file is the active work queue.
 
@@ -596,10 +596,24 @@ to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
 
 ### P1-10 — Curated multi-spec tool bundles (server + Studio)
 
-**Status: not started.** Requires [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
-to be accepted first. No bundle object exists today: curation is a per-contract
-`tools.exclude` list, the Studio has no OpenAPI intake, and `chainmcp eject`
-leaves with one contract at a time.
+**Status: in progress (2026-12-15).** [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
+is accepted. Done: the bundle core in `@chainmcp/gateway`
+(`DynamicGateway.publishBundle`, `resolveBundleSelection`, `bundle:<id>`
+materialization, `maxTools` default 40, name-collision and empty/oversized/
+missing-source/allowlist-intersection guardrails, cache override rejected unless
+the source method is provably read-only) and the admin API routes
+(`GET/POST /api/v1/tenants/{tenant}/bundles`, `GET .../{id}`, and
+`activate`/`rollback`/`disable`), with tests in
+`packages/gateway/tests/bundles.test.ts` and
+`packages/admin/tests/bundles.test.ts`. Spec intake is done:
+`POST /api/v1/tenants/{tenant}/specs` accepts pasted JSON content, multipart
+file upload, or a policy-checked URL, compiles through `@chainmcp/compiler`
+(strict by default, explicit permissive mode), returns diagnostics verbatim on
+failure, and records a non-active draft revision for a bound contract with
+compiled tool summaries in metadata (`packages/admin/tests/specs.test.ts`); the
+shared spec loader now lives in `@chainmcp/executor` and is re-exported by the
+CLI. Remaining: the Studio bundle workflow, bundle-scoped snippets/eject, HITL
+proposals for bundles, and meta-MCP/CLI adapters.
 
 **Problem.** The product is meant to give a coding agent a small, coherent tool
 surface. In practice a user with several OpenAPI documents must place each one

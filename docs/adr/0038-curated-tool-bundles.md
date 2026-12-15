@@ -1,7 +1,7 @@
 # ADR 0038 — Curated multi-spec tool bundles
 
-- **Status:** proposed
-- **Date:** 2026-12-14
+- **Status:** accepted
+- **Date:** 2026-12-14 (accepted 2026-12-15)
 - **Related:** ADR 0026 (dynamic gateway), ADR 0029 (declarative admin), ADR 0030 (descriptor persistence and rollback), ADR 0031 (storage package), ADR 0035 (shared contract revision identity), ADR 0037 (persisted shared contract revision registry), Milestone 13 (Web Studio), Milestone 14 (eject, meta-MCP, HITL proposals)
 
 ## Context
@@ -205,6 +205,47 @@ scriptable without the UI.
   data, never as HTML.
 - **No credential echo.** Published bundle previews, diffs, and snippets pass
   through `redactConfigSecrets` like the existing Studio surfaces.
+
+## Implementation note (2026-12-15)
+
+The bundle core is implemented in `@chainmcp/gateway` and `@chainmcp/admin`:
+
+- `DynamicGateway.publishBundle` resolves the selection through
+  `resolveBundleSelection`, materializes `bundle:<id>` as an ordinary
+  content-addressed contract revision (so revisions, activation, disable,
+  rollback, audit and shared-store persistence reuse the existing revision
+  machinery), and persists the bundle definition as `metadata.bundle`.
+- Guardrails fail closed with `BUNDLE_EMPTY`, `BUNDLE_TOO_LARGE`,
+  `BUNDLE_SOURCE_MISSING`, `TOOL_NAME_COLLISION`, and `DESTINATION_INVALID`.
+  A bundle cannot nest another bundle (`POLICY_VIOLATION`).
+- Destination allowlists are intersected across the selected source revisions
+  (all hosts of each selected source, not only hosts used by the selected
+  operations), and required scopes are the union. Limits take the tightest
+  value across sources.
+- The admin API exposes the bundle routes listed in
+  `packages/admin/API.md`. There is no separate bundle store: bundle revisions
+  live in the gateway registry and its `RevisionStore`.
+- Narrowing: a per-tool `cache` override is accepted only when the source tool's
+  HTTP method is known to be read-only (`get`, `head`, `options`). OpenAPI
+  contracts published with `source` record every operation's method in
+  `metadata.operationMethods`, and descriptor-backed contracts carry it in
+  `metadata.descriptorSet`; other tools reject a cache override because a
+  mutation cannot be ruled out.
+- Spec intake is implemented as `POST /api/v1/tenants/{tenant}/specs`
+  (`packages/admin/src/api.ts`, tests in `packages/admin/tests/specs.test.ts`).
+  It accepts JSON `content` (pasted body) or `url`, or a multipart `file`
+  upload, compiles with `@chainmcp/compiler` (strict by default; explicit
+  `strict: false` is permissive), returns diagnostics verbatim on `422`, and
+  records a non-active draft revision for an already-bound contract with the
+  compiled tool summaries in `metadata`. URL fetches use the shared
+  `loadSpec` loader now exported by `@chainmcp/executor` (10 s timeout, 10 MiB
+  cap, redirect/DNS pinning and SSRF checks), and every hop is constrained to
+  the binding's destination policy host, scheme, and port. The gateway
+  `publishContract` now accepts `strict` so permissive draft revisions compile
+  with the same mode intake validated.
+- Not yet implemented from this ADR: the bundle proposal/draft lifecycle
+  beyond `autoActivate: false`, Studio panels, bundle-scoped snippets/eject, and
+  meta-MCP/CLI adapters. See P1-10 in `PRIORITIES.md`.
 
 ## Follow-up actions
 

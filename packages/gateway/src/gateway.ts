@@ -15,12 +15,14 @@ import {
   normalizeAllowedHost,
 } from "@chainmcp/executor";
 import { ContractRegistry } from "./registry.js";
+import { resolveBundleSelection } from "./bundles.js";
 import {
   type ContractDestinationPolicy,
   type ContractRevision,
   type DynamicGatewayOptions,
   GatewayError,
   type GatewayAuditEvent,
+  type PublishBundleOptions,
   type PublishContractOptions,
   type PublishProxyContractOptions,
   type RevisionIdStrategy,
@@ -142,6 +144,8 @@ export class DynamicGateway implements ToolRuntime {
     return this.mutex.runExclusive(async () => {
       let tools: readonly ToolDefinition[];
       let sourceHash: string;
+      let revisionMetadata: Readonly<Record<string, unknown>> | undefined =
+        options.metadata;
 
       if (options.source !== undefined) {
         if (typeof options.source !== "string" || options.source.length === 0) {
@@ -151,7 +155,9 @@ export class DynamicGateway implements ToolRuntime {
           );
         }
 
-        const compileResult = compileOpenApi(options.source, { strict: true });
+        const compileResult = compileOpenApi(options.source, {
+          strict: options.strict ?? true,
+        });
         if (
           compileResult.diagnostics.some((d) => d.severity === "error") ||
           compileResult.tools.length === 0
@@ -167,6 +173,13 @@ export class DynamicGateway implements ToolRuntime {
         }
 
         sourceHash = compileResult.sourceHash;
+        // Record each operation's HTTP method so bundle resolution can reject a
+        // cache override on a mutation without recompiling the source.
+        const operationMethods: Record<string, string> = {};
+        for (const compiled of compileResult.tools) {
+          operationMethods[compiled.name] = compiled.method;
+        }
+        revisionMetadata = { ...(options.metadata ?? {}), operationMethods };
 
         // Build tools using UpstreamExecutor bound to this contract's network and auth policy
         const executor = createUpstreamExecutor({
@@ -255,8 +268,8 @@ export class DynamicGateway implements ToolRuntime {
           ? { authConfig: options.authConfig }
           : {}),
         ...(options.limits !== undefined ? { limits: options.limits } : {}),
-        ...(options.metadata !== undefined
-          ? { metadata: options.metadata }
+        ...(revisionMetadata !== undefined
+          ? { metadata: revisionMetadata }
           : {}),
         ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       });
@@ -310,6 +323,92 @@ export class DynamicGateway implements ToolRuntime {
       }
 
       return candidate;
+    });
+  }
+
+  /**
+   * Publishes a curated bundle as the derived contract `bundle:<id>`.
+   *
+   * Selected tools delegate to the handlers of their source contract
+   * revisions. Publish fails closed on an empty, oversized, colliding, or
+   * unresolvable selection, and destination allowlists are intersected across
+   * sources so a bundle can never widen network access.
+   */
+  async publishBundle(
+    options: PublishBundleOptions,
+  ): Promise<ContractRevision> {
+    return this.mutex.runExclusive(async () => {
+      const resolved = resolveBundleSelection(this.registry, options);
+
+      const candidate = this.registry.createRevision({
+        tenantId: options.tenantId,
+        contractName: resolved.contractName,
+        sourceHash: resolved.sourceHash,
+        tools: [...resolved.tools],
+        destinationPolicy: resolved.destinationPolicy,
+        ...(resolved.requiredScopes.length > 0
+          ? { authConfig: { requiredScopes: resolved.requiredScopes } }
+          : {}),
+        ...(resolved.limits !== undefined ? { limits: resolved.limits } : {}),
+        metadata: { bundle: resolved.definition },
+        ...(this.options.now !== undefined ? { now: this.options.now } : {}),
+      });
+
+      await this.persistRevision(candidate);
+
+      await this.emitAudit({
+        type: "contract_published",
+        timestamp: this.now(),
+        tenantId: options.tenantId,
+        contractName: resolved.contractName,
+        revisionId: candidate.revisionId,
+        toolCount: candidate.tools.length,
+        details: {
+          bundleId: resolved.definition.bundleId,
+          sourceHash: candidate.sourceHash,
+          baseUrl: candidate.destinationPolicy.baseUrl,
+          allowedHosts: [...candidate.destinationPolicy.allowedHosts],
+          sources: resolved.definition.tools.map((tool) => ({
+            contract: tool.contract,
+            tool: tool.tool,
+            revisionId: tool.revisionId,
+          })),
+        },
+      });
+
+      if (options.autoActivate === false) {
+        return candidate;
+      }
+
+      const { activatedRevision, previousRevision } =
+        this.registry.activateRevision(
+          options.tenantId,
+          resolved.contractName,
+          candidate.revisionId,
+        );
+
+      await this.persistRevision(activatedRevision, true);
+      if (previousRevision) {
+        await this.persistRevision(previousRevision, true);
+      }
+      await this.persistActive(activatedRevision);
+      this.rebuildActiveRuntime();
+
+      await this.emitAudit({
+        type: "contract_activated",
+        timestamp: this.now(),
+        tenantId: options.tenantId,
+        contractName: resolved.contractName,
+        revisionId: activatedRevision.revisionId,
+        ...(previousRevision?.revisionId !== undefined
+          ? { previousRevisionId: previousRevision.revisionId }
+          : {}),
+        toolCount: activatedRevision.tools.length,
+      });
+
+      await this.notifyToolsChanged();
+
+      return activatedRevision;
     });
   }
 

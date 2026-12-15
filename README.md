@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-The latest published npm release under the `@chainmcp` scope is `0.6.0`. This repository is on `0.10.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.6.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
+The latest published npm release under the `@chainmcp` scope is `0.10.0`. This repository is on `0.11.0`, which is prepared for publishing but is not on the registry yet, so `npx @chainmcp/cli` installs `0.10.0` and its older command set. To run the current tree, use [Quick Start (Local Clone)](#quick-start-local-clone) instead.
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
@@ -105,6 +105,7 @@ the tool inventory. The full literal sequence above is executed end to end by
 - **Contract compilation and execution:** OpenAPI 3.x to MCP tool definitions with bounded upstream HTTP.
 - **Generated servers:** Portable projects that run independently.
 - **Dynamic gateway:** Load and serve multiple versioned API contracts.
+- **Curated tool bundles:** Named, revisioned selections of tools drawn from several contracts, served as one small surface (`bundle:<id>`) with allowlist intersection and a `maxTools` guardrail.
 - **Token accounting:** Resource-bounded execution with token budgets; counts are labeled estimates unless an exact tokenizer module or factory is configured.
 - **Smart caching:** TTLs, authorization-aware cache keys, and response projection.
 - **Authentication:** Separate inbound MCP authorization from upstream API credentials.
@@ -161,7 +162,7 @@ These are initial architectural choices and may change through documented archit
 
 ## Project status
 
-ChainMcp is pre-1.0 (currently version `0.10.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
+ChainMcp is pre-1.0 (currently version `0.11.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
 
 The repository contains 16 workspace packages:
 

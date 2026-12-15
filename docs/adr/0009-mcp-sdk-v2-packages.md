@@ -1,7 +1,7 @@
 # ADR 0009 — MCP SDK v2 package split and pin
 
-- Status: proposed
-- Recorded: 2026-10-20 (documents the implemented Milestone 2 dependency choice)
+- Status: accepted
+- Recorded: 2026-10-20 (documents the implemented Milestone 2 dependency choice) (accepted 2026-12-15)
 
 ## Context and problem
 

@@ -1,7 +1,7 @@
 # ADR 0006 — Stage-aware policy adapter errors and rate-limit decisions
 
-- Status: proposed
-- Recorded: 2026-10-19
+- Status: accepted
+- Recorded: 2026-10-19 (accepted 2026-12-15)
 
 ## Context and problem
 

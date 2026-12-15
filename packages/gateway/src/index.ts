@@ -16,6 +16,15 @@ export {
   type KeyValueRevisionStoreOptions,
 } from "./revision-store.js";
 export {
+  BUNDLE_CONTRACT_PREFIX,
+  DEFAULT_BUNDLE_MAX_TOOLS,
+  bundleContractName,
+  isBundleContractName,
+  readBundleDefinition,
+  resolveBundleSelection,
+  type ResolvedBundleSelection,
+} from "./bundles.js";
+export {
   activateStoredRevision,
   disableStoredRevision,
   rollbackStoredRevision,
@@ -35,7 +44,11 @@ export {
   type GatewayAuditEvent,
   type GatewayAuditEventType,
   type GatewayAuditSink,
+  type BundleDefinition,
+  type BundleResolvedTool,
+  type BundleToolReference,
   type GatewayErrorCode,
+  type PublishBundleOptions,
   type PublishContractOptions,
   type PublishProxyContractOptions,
   type ProxyDestinationConfig,

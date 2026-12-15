@@ -255,6 +255,16 @@
       "testNeedle": "PostgreSQL schema migrations (integration)"
     },
     {
+      "id": "curated-tool-bundles",
+      "readmeCapability": "Curated tool bundles:",
+      "doc": "README.md",
+      "claim": "Curated tool bundles:",
+      "source": "packages/gateway/src/bundles.ts",
+      "export": "resolveBundleSelection",
+      "test": "packages/gateway/tests/bundles.test.ts",
+      "testNeedle": "publishBundle"
+    },
+    {
       "id": "no-metadata-store",
       "doc": "README.md",
       "claim": "there is still no separate database metadata store",

@@ -1,7 +1,7 @@
 # ADR 0013 — Declarative field projection
 
-- Status: proposed
-- Recorded: 2026-10-21
+- Status: accepted
+- Recorded: 2026-10-21 (accepted 2026-12-15)
 
 ## Context and problem
 

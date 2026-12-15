@@ -4,6 +4,18 @@ All notable project changes are recorded here.
 
 The project is pre-release. Versions and release dates must reflect actual published artifacts.
 
+## 0.11.0 — 2026-12-15
+
+### Added
+
+- **Curated multi-spec tool bundles (ADR 0038):** `@chainmcp/gateway` gains `DynamicGateway.publishBundle`, which materializes a named selection of tools across contracts as the derived `bundle:<id>` contract with allowlist intersection, scope union, `maxTools`/collision/empty/oversized/missing-source guardrails, and rollback/disable through the existing revision machinery. `@chainmcp/admin` exposes bundle publish, list, detail, activate, rollback, and disable routes (`POST/GET /api/v1/tenants/{tenant}/bundles`, `GET .../{id}`, and `POST .../{id}/activate|rollback|disable`). Bundle resolution remains pinned via source `revisionId`, so a draft candidate can be a bundle source without activation.
+- **Admin OpenAPI spec intake:** `POST /api/v1/tenants/{tenant}/specs` accepts JSON `{ contract, content }` or `{ contract, url }`, or multipart with `contract` plus `file`/`content`/`url`. It compiles strictly by default (explicit `strict: false` permissive mode is supported), returns compiler diagnostics verbatim on failure without writing, and records a non-active draft revision with compiled tool summaries in metadata for an already-bound contract. URL intake validates every hop against the binding's destination policy (scheme, host, port).
+- **Shared SSRF-safe spec loader:** Moved to `@chainmcp/executor` (`loadSpec`, re-exported unchanged by `@chainmcp/cli`) with a 10 s timeout, 10 MiB cap, redirect/DNS pinning, and SSRF checks. `DynamicGateway.publishContract` now accepts a `strict` compile flag so permissive draft revisions compile with the mode spec intake validated.
+
+### Documentation
+
+- Ratified implemented ADRs (0005–0007, 0009–0018, 0020–0023) as accepted and updated ADR 0038's implementation note for bundle routes and spec intake. Updated admin and gateway API docs and `docs/declarative-admin.md`.
+
 ## 0.10.0 — 2026-12-15
 
 ### Added

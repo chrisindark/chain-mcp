@@ -89,6 +89,9 @@ values. A `405` also carries an `Allow` header with the route's methods.
 | `ADMIN_PUBLISH_FAILED`         | 400/404/422/500 | The gateway rejects `DESTINATION_INVALID` (400), reports any other not-found failure (404), fails compilation (422), or fails unexpectedly (500). |
 | `ADMIN_REVISION_UNKNOWN`       | 404             | A revision id given to a route or to rollback is not in the store.                                                                                |
 | `ADMIN_REVISION_CONFLICT`      | 409             | The revision is `active` or not `superseded`, so it cannot be rolled back to.                                                                     |
+| `ADMIN_BUNDLE_UNKNOWN`         | 404             | No bundle with that id exists for the tenant.                                                                                                     |
+| `ADMIN_SPEC_INVALID`           | 422             | Strict (or requested permissive) OpenAPI compilation failed; compiler `diagnostics` are returned verbatim at the top level.                       |
+| `ADMIN_SPEC_FETCH_FAILED`      | 400             | A spec URL was rejected, unfetchable, oversized, or outside the bound contract's destination policy.                                              |
 | `ADMIN_STORE_FAILURE`          | 500/413         | Storage I/O, corruption, or a failed write; `STORE_TOO_LARGE` surfaces as 413.                                                                    |
 | `ADMIN_INTERNAL`               | 500             | An unexpected error outside the typed error set.                                                                                                  |
 
@@ -100,18 +103,25 @@ are fixed per code and never include store paths or record contents.
 
 ### Routes
 
-| Method | Path                                                                 | Purpose                                |
-| ------ | -------------------------------------------------------------------- | -------------------------------------- |
-| GET    | `/` and `/ui/app.js`, `/ui/app.css`                                  | Operator console                       |
-| GET    | `/api/v1`                                                            | Service metadata                       |
-| GET    | `/api/v1/healthz`                                                    | Liveness (unauthenticated)             |
-| GET    | `/api/v1/contracts`                                                  | Contracts visible to the token         |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools and revisions             |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                       |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One revision                           |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors                   |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and lower statically          |     | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored superseded revision |
+| Method | Path                                                                 | Purpose                                                      |
+| ------ | -------------------------------------------------------------------- | ------------------------------------------------------------ |
+| GET    | `/` and `/ui/app.js`, `/ui/app.css`                                  | Operator console                                             |
+| GET    | `/api/v1`                                                            | Service metadata                                             |
+| GET    | `/api/v1/healthz`                                                    | Liveness (unauthenticated)                                   |
+| GET    | `/api/v1/contracts`                                                  | Contracts visible to the token                               |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools and revisions                                   |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                                             |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One revision                                                 |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors                                         |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and lower statically                                |     | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored superseded revision                       |
+| GET    | `/api/v1/tenants/{tenant}/bundles`                                   | List curated bundles for the tenant                          |
+| POST   | `/api/v1/tenants/{tenant}/bundles`                                   | Publish a curated bundle                                     |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}`                              | Bundle tools, destination and revision history               |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)     |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`) |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle (`TOOL_NOT_FOUND` on direct calls)        |
+| POST   | `/api/v1/tenants/{tenant}/specs`                                     | Compile and record an OpenAPI draft spec                     |
 
 All tenant routes require `Authorization: Bearer <token>` and check the token's
 tenant scope before resolving the contract binding. Bodies must be
@@ -120,6 +130,100 @@ preview return `200` or `422` with
 `{ valid, tools, diagnostics: [{ index, code, message, issues }] }`. Publish
 returns `201` with the revision summary, or `409` when a tool name collides
 with another active contract of the same tenant.
+
+### Curated bundles (ADR 0038)
+
+A bundle is a named selection of tools drawn from several contracts of the
+same tenant, served as the derived contract `bundle:<id>`. Bundle routes are
+not bound to a contract binding: they resolve source contracts through the
+gateway registry and require the token's tenant scope.
+
+Publishing a bundle (`POST /api/v1/tenants/{tenant}/bundles`):
+
+```json
+{
+  "id": "agent-core",
+  "maxTools": 40,
+  "autoActivate": true,
+  "tools": [
+    { "contract": "orders", "tool": "listOrders", "prefix": "orders" },
+    {
+      "contract": "billing",
+      "tool": "listInvoices",
+      "name": "invoices",
+      "description": "List invoices"
+    }
+  ]
+}
+```
+
+Each reference accepts `contract` and `tool`, plus optional `revisionId` (pin
+the source revision; default is its active revision), `name`, `prefix`
+(visible name becomes `prefix__name`), `description`, `projection`
+(`{ include, exclude }` field paths), and `cache` (`{ ttlSeconds }`, accepted
+only when the source tool's HTTP method is provably read-only). `maxTools`
+defaults to 40 and `autoActivate` to true; `autoActivate: false` publishes a
+`draft` revision that is not served until activated.
+
+The response is `201` with the bundle detail (`id`, `contractName`, `status`,
+tools with their source contract/tool/revision and required scopes, the
+intersected destination, the union of required scopes, and `revisions`).
+
+Guardrails and their errors:
+
+| Condition                                                         | Result                                               |
+| ----------------------------------------------------------------- | ---------------------------------------------------- |
+| No selected tools                                                 | `BUNDLE_EMPTY` (409 `ADMIN_PUBLISH_CONFLICT`)        |
+| Selection above `maxTools`                                        | `BUNDLE_TOO_LARGE` (409 `ADMIN_PUBLISH_CONFLICT`)    |
+| Source contract, tool, or pinned revision missing                 | `BUNDLE_SOURCE_MISSING` (404 `ADMIN_PUBLISH_FAILED`) |
+| Visible name repeats, or collides with an active contract's tool  | `TOOL_NAME_COLLISION` (409 `ADMIN_PUBLISH_CONFLICT`) |
+| Bundle references another `bundle:` contract                      | `POLICY_VIOLATION` (409 `ADMIN_PUBLISH_CONFLICT`)    |
+| Cross-source destination allowlist has no common host             | `DESTINATION_INVALID` (400 `ADMIN_PUBLISH_FAILED`)   |
+| `cache` override on a non-read-only or unknown-method source tool | `POLICY_VIOLATION` (409 `ADMIN_PUBLISH_CONFLICT`)    |
+
+Source destination allowlists are intersected (a bundle cannot reach a host
+its sources could not), required scopes are the union, and limits take the
+tightest value across sources. A rejected publish writes nothing.
+
+Bundle revisions are ordinary gateway contract revisions for `bundle:<id>`:
+they appear in the gateway revision store and follow the same activation,
+supersede, disable and rollback lifecycle, and disabled bundle tools are absent
+from `tools/list` and return `TOOL_NOT_FOUND` on direct calls.
+
+### Spec intake (ADR 0038)
+
+`POST /api/v1/tenants/{tenant}/specs` compiles an OpenAPI 3.0/3.1 document
+through `@chainmcp/compiler` and records a non-active draft revision for a
+contract that already has an admin binding. It never changes the active
+revision: the draft is a `candidate` revision that a bundle can reference by
+`revisionId`; activating it remains an explicit contract operation.
+
+JSON request (pasted body or a URL):
+
+```json
+{ "contract": "orders", "content": "<OpenAPI YAML or JSON>" }
+{ "contract": "orders", "url": "https://api.example.com/openapi.yaml" }
+```
+
+`content` and `url` are mutually exclusive. The same fields work as parts of a
+`multipart/form-data` upload, where the document can be attached as a `file`
+part. `strict` is optional and defaults to `true`; `"strict": false` is the
+explicit permissive request. Bodies are capped by `maxRequestBytes`.
+
+Successful intake returns `201` with `revisionId` / `gatewayRevisionId`
+(the draft's gateway revision), `status: "draft"`, `source`, `sourceHash`,
+`contractRevision`, `toolCount`, compact `tools` summaries (`name`,
+`description`, `method`, `path`, `readOnly`, `deprecated`, `requiredScopes`),
+compiler `diagnostics`, and the binding's `destination`. The summaries and
+diagnostics are also stored in the revision's `metadata`.
+
+Compilation failures return `422 ADMIN_SPEC_INVALID` with the compiler's
+`diagnostics` array verbatim at the top level and write nothing. Remote URLs
+are fetched with the shared spec loader: HTTPS by default, bounded size/timeout,
+redirect limit, DNS pinning, metadata/private-address SSRF checks, and a
+per-hop check that the URL host, scheme, and port stay inside the bound
+contract's destination policy. Spec intake never executes an upstream operation
+and never receives credential values.
 
 ### Persistence
 
@@ -357,6 +461,10 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_ROUTE_NOT_FOUND"
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
+  | "ADMIN_BUNDLE_UNKNOWN"
+  | "ADMIN_SPEC_INVALID"
+  | "ADMIN_SPEC_FETCH_FAILED"
+  | "ADMIN_TOOL_NOT_FOUND"
   | "ADMIN_REQUEST_INVALID"
   | "ADMIN_REQUEST_TOO_LARGE"
   | "ADMIN_MEDIA_TYPE_UNSUPPORTED"

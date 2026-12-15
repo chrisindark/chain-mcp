@@ -1,7 +1,7 @@
 # ADR 0018: Upstream executor and outbound destination policy
 
-- Status: proposed
-- Date: 2026-10-21
+- Status: accepted
+- Date: 2026-10-21 (accepted 2026-12-15)
 
 ## Context
 

@@ -1,5 +1,6 @@
 import type {
   Authorizer,
+  FieldSelection,
   JsonSchema,
   Logger,
   MetricsSink,
@@ -7,6 +8,7 @@ import type {
   ResultProjector,
   RuntimeCacheOptions,
   Tokenizer,
+  ToolCachePolicy,
   ToolDefinition,
   ToolTracer,
 } from "@chainmcp/core";
@@ -66,6 +68,8 @@ export interface PublishContractOptions {
   readonly contractName: string;
   /** Raw OpenAPI 3.0 / 3.1 YAML or JSON string. Either source or tools must be supplied. */
   readonly source?: string | undefined;
+  /** Compile OpenAPI source in strict mode. Default true. */
+  readonly strict?: boolean | undefined;
   /** Pre-compiled or manual tools. Either source or tools must be supplied. */
   readonly tools?: readonly ToolDefinition[] | undefined;
   readonly destinationPolicy: ContractDestinationPolicy;
@@ -103,6 +107,55 @@ export interface ProxyDestinationConfig {
    * Default is false (mutations and default proxy calls are not cached).
    */
   readonly cacheEligible?: boolean | readonly string[] | undefined;
+}
+
+/** One tool selected into a curated bundle (ADR 0038). */
+export interface BundleToolReference {
+  /** Source contract name in the same tenant. Must not itself be a bundle. */
+  readonly contract: string;
+  /** Source tool name in the resolved source revision. */
+  readonly tool: string;
+  /** Pin a specific source revision; omitted resolves the active revision. */
+  readonly revisionId?: string | undefined;
+  /** Tool name override. Defaults to the source tool name. */
+  readonly name?: string | undefined;
+  /** Prefix for the visible name: `prefix__name`. */
+  readonly prefix?: string | undefined;
+  /** Description override. Defaults to the source tool description. */
+  readonly description?: string | undefined;
+  /** Output field projection override. */
+  readonly projection?: FieldSelection | undefined;
+  /** Cache override. Only permitted for tools whose HTTP method is read-only. */
+  readonly cache?: ToolCachePolicy | undefined;
+}
+
+export interface PublishBundleOptions {
+  readonly tenantId: string;
+  /** Operator-supplied stable bundle id, unique per tenant. */
+  readonly id: string;
+  readonly tools: readonly BundleToolReference[];
+  /** Maximum selected tools. Default 40. */
+  readonly maxTools?: number | undefined;
+  /** Activate the bundle revision on publish. Default true. */
+  readonly autoActivate?: boolean | undefined;
+}
+
+/** Resolved bundle tool record persisted in the derived revision metadata. */
+export interface BundleResolvedTool {
+  readonly contract: string;
+  readonly tool: string;
+  readonly revisionId: string;
+  readonly name: string;
+  readonly prefix?: string | undefined;
+  readonly description?: string | undefined;
+}
+
+/** Bundle selection persisted as `metadata.bundle` on `bundle:<id>` revisions. */
+export interface BundleDefinition {
+  readonly bundleId: string;
+  readonly tenantId: string;
+  readonly maxTools: number;
+  readonly tools: readonly BundleResolvedTool[];
 }
 
 export interface PublishProxyContractOptions {
@@ -189,7 +242,11 @@ export type GatewayErrorCode =
   | "DESTINATION_INVALID"
   | "TENANT_MISMATCH"
   | "REVISION_STORE_INVALID"
-  | "REVISION_STORE_UNAVAILABLE";
+  | "REVISION_STORE_UNAVAILABLE"
+  | "BUNDLE_EMPTY"
+  | "BUNDLE_TOO_LARGE"
+  | "BUNDLE_SOURCE_MISSING"
+  | "TOOL_NAME_COLLISION";
 
 export class GatewayError extends Error {
   public readonly code: GatewayErrorCode;

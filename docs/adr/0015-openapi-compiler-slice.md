@@ -1,7 +1,7 @@
 # ADR 0015: OpenAPI compiler scope and deterministic manifests
 
-- Status: proposed; extended by ADRs 0016, 0017, and 0018
-- Date: 2026-10-21
+- Status: accepted; extended by ADRs 0016, 0017, and 0018
+- Date: 2026-10-21 (accepted 2026-12-15)
 
 ## Context
 

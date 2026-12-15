@@ -1,5 +1,24 @@
 # @chainmcp/cli
 
+## 0.11.0
+
+### Patch Changes
+
+- Updated dependencies [689f25b]
+  - @chainmcp/gateway@0.11.0
+  - @chainmcp/admin@0.11.0
+  - @chainmcp/analytics@0.11.0
+  - @chainmcp/auth@0.11.0
+  - @chainmcp/compiler@0.11.0
+  - @chainmcp/config@0.11.0
+  - @chainmcp/core@0.11.0
+  - @chainmcp/declarative@0.11.0
+  - @chainmcp/executor@0.11.0
+  - @chainmcp/json-navigation@0.11.0
+  - @chainmcp/rate-limit@0.11.0
+  - @chainmcp/server@0.11.0
+  - @chainmcp/storage@0.11.0
+
 ## 0.10.0
 
 ### Patch Changes

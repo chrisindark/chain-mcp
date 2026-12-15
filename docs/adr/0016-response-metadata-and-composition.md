@@ -1,7 +1,7 @@
 # ADR 0016: Response metadata and object composition
 
-- Status: proposed; executor added by ADR 0018, output validation remains open
-- Date: 2026-10-21
+- Status: accepted; executor added by ADR 0018, output validation remains open
+- Date: 2026-10-21 (accepted 2026-12-15)
 
 ## Context
 
