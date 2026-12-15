@@ -1,5 +1,19 @@
 # @chainmcp/config
 
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [c134a71]
+  - @chainmcp/core@0.11.1
+  - @chainmcp/analytics@0.11.1
+  - @chainmcp/auth@0.11.1
+  - @chainmcp/cache-redis@0.11.1
+  - @chainmcp/executor@0.11.1
+  - @chainmcp/json-navigation@0.11.1
+  - @chainmcp/rate-limit@0.11.1
+  - @chainmcp/storage@0.11.1
+
 ## 0.11.0
 
 ### Patch Changes
