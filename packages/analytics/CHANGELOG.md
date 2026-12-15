@@ -1,5 +1,13 @@
 # @chainmcp/analytics
 
+## 0.11.2
+
+### Patch Changes
+
+- Updated dependencies [2599c05]
+  - @chainmcp/core@0.11.2
+  - @chainmcp/storage@0.11.2
+
 ## 0.11.1
 
 ### Patch Changes
