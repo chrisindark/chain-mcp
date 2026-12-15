@@ -1,5 +1,20 @@
 # @chainmcp/admin
 
+## 0.11.3
+
+### Patch Changes
+
+- Updated dependencies [2375a36]
+  - @chainmcp/core@0.11.3
+  - @chainmcp/analytics@0.11.3
+  - @chainmcp/auth@0.11.3
+  - @chainmcp/compiler@0.11.3
+  - @chainmcp/config@0.11.3
+  - @chainmcp/declarative@0.11.3
+  - @chainmcp/executor@0.11.3
+  - @chainmcp/gateway@0.11.3
+  - @chainmcp/storage@0.11.3
+
 ## 0.11.2
 
 ### Patch Changes
