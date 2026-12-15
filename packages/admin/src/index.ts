@@ -89,6 +89,8 @@ export {
   type DeclarativeAdminRestoreResult,
   type DeclarativeAdminRestoreSkip,
   type DeclarativeAdminRevisionSummary,
+  type DeclarativeAdminSpecIntakeResult,
+  type DeclarativeAdminSpecToolSummary,
   type DeclarativeAdminStoredRevisionSummary,
   type DeclarativeAdminToken,
   type DescriptorRevisionStore,

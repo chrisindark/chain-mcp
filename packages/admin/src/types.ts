@@ -1,4 +1,5 @@
 import type { FieldSelection, Logger, Tokenizer } from "@chainmcp/core";
+import type { CompileDiagnostic, HttpMethod } from "@chainmcp/compiler";
 import type { UpstreamCredentialProvider } from "@chainmcp/auth";
 import type { HostResolver, UpstreamTransport } from "@chainmcp/executor";
 import type { StorageDriver } from "@chainmcp/storage";
@@ -84,7 +85,8 @@ export type DeclarativeAdminAuditEventType =
   | "admin_bundle_publish"
   | "admin_bundle_activate"
   | "admin_bundle_rollback"
-  | "admin_bundle_disable";
+  | "admin_bundle_disable"
+  | "admin_spec_intake";
 
 /**
  * Structured admin audit record. It never contains bearer tokens, descriptor
@@ -170,6 +172,8 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
   | "ADMIN_BUNDLE_UNKNOWN"
+  | "ADMIN_SPEC_INVALID"
+  | "ADMIN_SPEC_FETCH_FAILED"
   | "ADMIN_TOOL_NOT_FOUND"
   | "ADMIN_REQUEST_INVALID"
   | "ADMIN_REQUEST_TOO_LARGE"
@@ -195,6 +199,8 @@ export class DeclarativeAdminError extends Error {
     readonly issues: readonly DeclarativeDescriptorIssue[] = [],
     /** Methods accepted by the matched route, for the 405 `Allow` header. */
     readonly allow: readonly string[] = [],
+    /** Additional verbatim response fields (for example compiler diagnostics). */
+    readonly details: Readonly<Record<string, unknown>> = {},
   ) {
     super(message);
     this.name = "DeclarativeAdminError";
@@ -477,6 +483,41 @@ export interface ProposalDiffReport {
   readonly changedToolsCount: number;
   readonly estimatedTotalTokensSavedPerCall: number;
   readonly toolDiffs: readonly ProposalToolDiff[];
+}
+
+/** One compiled tool summary returned and stored by spec intake (ADR 0038). */
+export interface DeclarativeAdminSpecToolSummary {
+  readonly name: string;
+  readonly description: string;
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly readOnly: boolean;
+  readonly deprecated: boolean;
+  readonly requiredScopes: readonly string[];
+}
+
+/** Outcome of compiling and recording an OpenAPI draft through spec intake. */
+export interface DeclarativeAdminSpecIntakeResult {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly contractName: string;
+  /** Gateway revision id of the recorded candidate (draft) revision. */
+  readonly revisionId: string;
+  readonly gatewayRevisionId: string;
+  readonly status: "draft";
+  readonly source: {
+    readonly kind: "upload" | "content" | "url";
+    readonly url?: string | undefined;
+  };
+  readonly sourceHash: string;
+  readonly contractRevision: string;
+  readonly toolCount: number;
+  readonly tools: readonly DeclarativeAdminSpecToolSummary[];
+  readonly diagnostics: readonly CompileDiagnostic[];
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+  };
 }
 
 /** One selected tool in a curated bundle (ADR 0038). */

@@ -90,6 +90,8 @@ values. A `405` also carries an `Allow` header with the route's methods.
 | `ADMIN_REVISION_UNKNOWN`       | 404             | A revision id given to a route or to rollback is not in the store.                                                                                |
 | `ADMIN_REVISION_CONFLICT`      | 409             | The revision is `active` or not `superseded`, so it cannot be rolled back to.                                                                     |
 | `ADMIN_BUNDLE_UNKNOWN`         | 404             | No bundle with that id exists for the tenant.                                                                                                     |
+| `ADMIN_SPEC_INVALID`           | 422             | Strict (or requested permissive) OpenAPI compilation failed; compiler `diagnostics` are returned verbatim at the top level.                       |
+| `ADMIN_SPEC_FETCH_FAILED`      | 400             | A spec URL was rejected, unfetchable, oversized, or outside the bound contract's destination policy.                                              |
 | `ADMIN_STORE_FAILURE`          | 500/413         | Storage I/O, corruption, or a failed write; `STORE_TOO_LARGE` surfaces as 413.                                                                    |
 | `ADMIN_INTERNAL`               | 500             | An unexpected error outside the typed error set.                                                                                                  |
 
@@ -119,6 +121,7 @@ are fixed per code and never include store paths or record contents.
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)     |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`) |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle (`TOOL_NOT_FOUND` on direct calls)        |
+| POST   | `/api/v1/tenants/{tenant}/specs`                                     | Compile and record an OpenAPI draft spec                     |
 
 All tenant routes require `Authorization: Bearer <token>` and check the token's
 tenant scope before resolving the contract binding. Bodies must be
@@ -186,6 +189,41 @@ Bundle revisions are ordinary gateway contract revisions for `bundle:<id>`:
 they appear in the gateway revision store and follow the same activation,
 supersede, disable and rollback lifecycle, and disabled bundle tools are absent
 from `tools/list` and return `TOOL_NOT_FOUND` on direct calls.
+
+### Spec intake (ADR 0038)
+
+`POST /api/v1/tenants/{tenant}/specs` compiles an OpenAPI 3.0/3.1 document
+through `@chainmcp/compiler` and records a non-active draft revision for a
+contract that already has an admin binding. It never changes the active
+revision: the draft is a `candidate` revision that a bundle can reference by
+`revisionId`; activating it remains an explicit contract operation.
+
+JSON request (pasted body or a URL):
+
+```json
+{ "contract": "orders", "content": "<OpenAPI YAML or JSON>" }
+{ "contract": "orders", "url": "https://api.example.com/openapi.yaml" }
+```
+
+`content` and `url` are mutually exclusive. The same fields work as parts of a
+`multipart/form-data` upload, where the document can be attached as a `file`
+part. `strict` is optional and defaults to `true`; `"strict": false` is the
+explicit permissive request. Bodies are capped by `maxRequestBytes`.
+
+Successful intake returns `201` with `revisionId` / `gatewayRevisionId`
+(the draft's gateway revision), `status: "draft"`, `source`, `sourceHash`,
+`contractRevision`, `toolCount`, compact `tools` summaries (`name`,
+`description`, `method`, `path`, `readOnly`, `deprecated`, `requiredScopes`),
+compiler `diagnostics`, and the binding's `destination`. The summaries and
+diagnostics are also stored in the revision's `metadata`.
+
+Compilation failures return `422 ADMIN_SPEC_INVALID` with the compiler's
+`diagnostics` array verbatim at the top level and write nothing. Remote URLs
+are fetched with the shared spec loader: HTTPS by default, bounded size/timeout,
+redirect limit, DNS pinning, metadata/private-address SSRF checks, and a
+per-hop check that the URL host, scheme, and port stay inside the bound
+contract's destination policy. Spec intake never executes an upstream operation
+and never receives credential values.
 
 ### Persistence
 
@@ -423,6 +461,10 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_ROUTE_NOT_FOUND"
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
+  | "ADMIN_BUNDLE_UNKNOWN"
+  | "ADMIN_SPEC_INVALID"
+  | "ADMIN_SPEC_FETCH_FAILED"
+  | "ADMIN_TOOL_NOT_FOUND"
   | "ADMIN_REQUEST_INVALID"
   | "ADMIN_REQUEST_TOO_LARGE"
   | "ADMIN_MEDIA_TYPE_UNSUPPORTED"

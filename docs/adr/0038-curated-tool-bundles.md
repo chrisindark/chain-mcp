@@ -231,8 +231,19 @@ The bundle core is implemented in `@chainmcp/gateway` and `@chainmcp/admin`:
   `metadata.operationMethods`, and descriptor-backed contracts carry it in
   `metadata.descriptorSet`; other tools reject a cache override because a
   mutation cannot be ruled out.
-- Not yet implemented from this ADR: spec intake
-  (`POST /api/v1/tenants/{tenant}/specs`), the bundle proposal/draft lifecycle
+- Spec intake is implemented as `POST /api/v1/tenants/{tenant}/specs`
+  (`packages/admin/src/api.ts`, tests in `packages/admin/tests/specs.test.ts`).
+  It accepts JSON `content` (pasted body) or `url`, or a multipart `file`
+  upload, compiles with `@chainmcp/compiler` (strict by default; explicit
+  `strict: false` is permissive), returns diagnostics verbatim on `422`, and
+  records a non-active draft revision for an already-bound contract with the
+  compiled tool summaries in `metadata`. URL fetches use the shared
+  `loadSpec` loader now exported by `@chainmcp/executor` (10 s timeout, 10 MiB
+  cap, redirect/DNS pinning and SSRF checks), and every hop is constrained to
+  the binding's destination policy host, scheme, and port. The gateway
+  `publishContract` now accepts `strict` so permissive draft revisions compile
+  with the same mode intake validated.
+- Not yet implemented from this ADR: the bundle proposal/draft lifecycle
   beyond `autoActivate: false`, Studio panels, bundle-scoped snippets/eject, and
   meta-MCP/CLI adapters. See P1-10 in `PRIORITIES.md`.
 

@@ -155,7 +155,9 @@ export class DynamicGateway implements ToolRuntime {
           );
         }
 
-        const compileResult = compileOpenApi(options.source, { strict: true });
+        const compileResult = compileOpenApi(options.source, {
+          strict: options.strict ?? true,
+        });
         if (
           compileResult.diagnostics.some((d) => d.severity === "error") ||
           compileResult.tools.length === 0

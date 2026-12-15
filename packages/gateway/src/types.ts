@@ -68,6 +68,8 @@ export interface PublishContractOptions {
   readonly contractName: string;
   /** Raw OpenAPI 3.0 / 3.1 YAML or JSON string. Either source or tools must be supplied. */
   readonly source?: string | undefined;
+  /** Compile OpenAPI source in strict mode. Default true. */
+  readonly strict?: boolean | undefined;
   /** Pre-compiled or manual tools. Either source or tools must be supplied. */
   readonly tools?: readonly ToolDefinition[] | undefined;
   readonly destinationPolicy: ContractDestinationPolicy;

@@ -46,6 +46,8 @@ export interface PublishContractOptions {
   readonly tenantId: string;
   readonly contractName: string;
   readonly source?: string | undefined;
+  /** Compile OpenAPI source in strict mode. Default true. */
+  readonly strict?: boolean | undefined;
   readonly tools?: readonly ToolDefinition[] | undefined;
   readonly destinationPolicy: ContractDestinationPolicy;
   readonly authConfig?: ContractAuthConfig | undefined;
