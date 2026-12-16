@@ -26,8 +26,10 @@ Vercel mounts functions under `/api`, so the handler is configured with
 
 ```bash
 # from the repository root
+cp examples/vercel-mcp/.env.example .env.local   # local only; fill in values
 vercel link --yes --project <project-name>
 vercel env add CHAINMCP_INBOUND_TOKEN production   # paste a secret token
+vercel env add CHAINMCP_INBOUND_TOKEN preview      # staging/PR preview
 vercel deploy --prod --yes
 ```
 

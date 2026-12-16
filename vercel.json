@@ -1,6 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build",
+  "framework": null,
+  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build && mkdir -p public",
+  "outputDirectory": "public",
   "functions": {
     "api/mcp.ts": {
       "maxDuration": 60,
@@ -11,7 +13,9 @@
     "deploymentEnabled": {
       "*": false,
       "**": false,
-      "master": true
+      "main": true,
+      "master": true,
+      "staging": true
     }
   }
 }

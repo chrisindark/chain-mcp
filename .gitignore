@@ -9,3 +9,6 @@ coverage/
 !.env.example
 pnpm-debug.log*
 .vercel
+.claude/
+.repowise/
+/public/
