@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build && mkdir -p public",
+  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build && mkdir -p public && printf '%s' '<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ChainMCP</title></head><body style=\"font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;line-height:1.5\"><h1>ChainMCP</h1><p>MCP server is deployed.</p><p>Endpoint: <code>POST /api/mcp</code> (MCP Streamable HTTP, Bearer token required).</p></body></html>' > public/index.html",
   "outputDirectory": "public",
   "functions": {
     "api/mcp.ts": {
