@@ -307,8 +307,12 @@ Configuration is environment-driven and validated at first request:
   The destination allowlist is derived from it, so SSRF protection follows the
   configured host.
 
-Store tokens with `vercel env add CHAINMCP_INBOUND_TOKEN production` and
-redeploy; environment changes do not apply to existing deployments.
+Store tokens in Vercel Project Settings > Environment Variables per environment
+(Production for `master`/`main`, Preview for `staging`/PRs, Development for
+`vercel dev`), or via `vercel env add CHAINMCP_INBOUND_TOKEN <environment>`.
+Redeploy after changes; environment changes do not apply to existing deployments.
+For local runs, copy `.env.example` (or `examples/vercel-mcp/.env.example`) to
+`.env.local` (gitignored); Vercel CLI also reads `.env.local`.
 
 ### Upstream Credentials
 
