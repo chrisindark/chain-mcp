@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build && mkdir -p public",
+  "buildCommand": "pnpm --filter @chainmcp/vercel-example... build && mkdir -p public && echo '<!doctype html><meta charset=utf-8><title>ChainMCP</title><p>MCP endpoint: <code>POST /api/mcp</code></p>' > public/index.html",
   "outputDirectory": "public",
   "functions": {
     "api/mcp.ts": {
