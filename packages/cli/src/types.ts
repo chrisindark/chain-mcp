@@ -258,6 +258,7 @@ export interface GatewayRevisionCommandResult {
   readonly revisions?: readonly unknown[] | undefined;
   readonly revision?: unknown | undefined;
   readonly error?: string | undefined;
+  readonly errorCode?: string | undefined;
 }
 
 export interface DevOptions {

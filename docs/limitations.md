@@ -180,7 +180,11 @@ exact` with a module or registered factory; no model-specific tokenizer is
   reuse under content addressing assumes identical content means identical
   behavior; manually supplied tools with the same name, description, and schema
   but different handlers are indistinguishable. Rate limits, key-value records,
-  result-handle payloads, and telemetry are shared regardless.
+  and telemetry are shared regardless. Result-handle payloads are shared when
+  storage is enabled and handles share a secret: the config loader persists a
+  random secret automatically with storage, or `jsonNavigation.handles.secret`
+  pins one explicitly. Without storage (or with per-process in-memory
+  registries), handles are process-local.
 - **Publishing replaces a contract's toolset** rather than merging sources.
 - **Multi-tenant mode requires resolvable tenant context.** Without an inbound
   verifier or an explicit tenant fallback the gateway refuses to start. JWT

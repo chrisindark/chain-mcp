@@ -155,6 +155,38 @@ describe("ResultHandleRegistry", () => {
     expect(() => b.resolve(handle, alice)).toThrowError(RESULT_HANDLE_EXPIRED);
   });
 
+  it("does not mint identical handles across same-second registries sharing a secret", () => {
+    const a = new ResultHandleRegistry({ secret: "shared-secret" });
+    const b = new ResultHandleRegistry({ secret: "shared-secret" });
+    const handleA = a.store({ i: 1 }, alice);
+    const handleB = b.store({ i: 2 }, alice);
+    expect(handleA).not.toBe(handleB);
+  });
+
+  it("drops the in-memory entry when async storage persistence fails", async () => {
+    const failingStore = {
+      namespace: "failing",
+      async put() {
+        throw new Error("disk full");
+      },
+      async get() {
+        return null;
+      },
+      async delete() {
+        return false;
+      },
+      async pruneExpired() {
+        return 0;
+      },
+    };
+    const registry = new ResultHandleRegistry({ blobStore: failingStore });
+    await expect(registry.storeAsync({ a: 1 }, alice)).rejects.toThrow(
+      "disk full",
+    );
+    expect(registry.size).toBe(0);
+    expect(registry.totalBytesUsed).toBe(0);
+  });
+
   describe("navigation tools with handles", () => {
     const registry = new ResultHandleRegistry();
     const tools = createJsonNavigationTools(undefined, registry);
@@ -174,6 +206,26 @@ describe("ResultHandleRegistry", () => {
 
     it("creates a fifth tool: json_create_handle", () => {
       expect(tools.map((t) => t.name)).toContain("json_create_handle");
+    });
+
+    it("supports handles in an unpinned local context with an empty tenant", async () => {
+      const localCtx: ToolContext = {
+        requestId: "req-local",
+        tenantId: "",
+        principal: { id: "mcp-caller", scopes: [] },
+      };
+      const { handle } = (await createHandleTool.execute(
+        { json: { local: true } },
+        localCtx,
+      )) as { handle: string; bytes: number };
+      const selected = await selectTool.execute(
+        { handle, path: "$.local" },
+        localCtx,
+      );
+      expect(selected).toBe(true);
+      await expect(
+        selectTool.execute({ handle, path: "$.local" }, bobCtx),
+      ).rejects.toThrowError(RESULT_HANDLE_EXPIRED);
     });
 
     it("round-trips: create a handle, then navigate by handle instead of inline json", async () => {

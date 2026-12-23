@@ -7,9 +7,9 @@ import { compileOpenApi } from "@chainmcp/compiler";
 import {
   buildExecutorOptions,
   buildRuntimeOptions,
-  createHandleRegistryOptionsFromConfig,
   createNavigationLimitsFromConfig,
   createStorageDriverFromConfig,
+  loadHandleRegistryOptionsFromConfig,
   loadTokenizerFromConfig,
   logRateLimiterStartup,
   parseConfig,
@@ -175,7 +175,7 @@ export async function devCommand(options: DevOptions): Promise<DevResult> {
     if (storageDriver) {
       await storageDriver.init();
     }
-    const handles = createHandleRegistryOptionsFromConfig(
+    const handles = await loadHandleRegistryOptionsFromConfig(
       config.jsonNavigation,
       storageDriver,
     );

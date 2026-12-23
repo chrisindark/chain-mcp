@@ -77,7 +77,11 @@ export interface HandleRegistryOptions {
   ttlMs?: number | undefined;
   /** Minimum document byte size before a handle is minted. Defaults to 0 (always mint). */
   minBytes?: number | undefined;
-  /** Seed for HMAC — when omitted a per-registry random secret is generated. */
+  /**
+   * Seed for HMAC. Configure a stable value (or let the storage-backed config
+   * loader provision one) when handles must resolve after a restart or across
+   * replicas; when omitted a per-registry random secret is generated.
+   */
   secret?: string | undefined;
   /** Clock, injectable for tests. Defaults to `Date.now`. */
   now?: (() => number) | undefined;
@@ -141,8 +145,11 @@ export class ResultHandleRegistry {
     this.minBytes = Math.max(0, options?.minBytes ?? 0);
     this.secret = options?.secret ?? randomBytes(32).toString("base64url");
     this.nowFn = options?.now ?? (() => Date.now());
+    // Random per-registry seed: a time-only seed collides whenever two
+    // processes (or registries sharing a stable secret) start in the same
+    // second, which would mint identical handles for different documents.
     this.counter =
-      options?.initialCounter ?? Math.floor(Date.now() / 1000) * 1000;
+      options?.initialCounter ?? randomBytes(6).readUIntBE(0, 6) + 1;
     this.blobStore =
       options?.blobStore ??
       (options?.storageDriver
@@ -328,34 +335,30 @@ export class ResultHandleRegistry {
 
     // Cache in memory LRU, counting it against the same caps as a fresh
     // handle so warming from storage cannot grow the cache without bound.
-    this.entries.set(handle, {
-      document,
-      bytes: payload.byteSize,
-      createdAt: payload.createdAt,
-      expiresAt: payload.expiresAt ?? now + this.ttlMs,
-      lastUsedAt: now,
-      tenantId: key.tenantId,
-      principalId: key.principalId,
-    });
-    this.totalBytes += payload.byteSize;
-    const pKey = this.scopedPrincipal(key);
-    this.principalCounts.set(pKey, (this.principalCounts.get(pKey) ?? 0) + 1);
-    this.tenantCounts.set(
-      key.tenantId,
-      (this.tenantCounts.get(key.tenantId) ?? 0) + 1,
-    );
-    this.evict(key, now);
-
+    // A concurrent miss may have populated the entry while we awaited storage.
+    const warmed = this.entries.get(handle);
+    if (warmed) {
+      if (
+        warmed.tenantId !== key.tenantId ||
+        warmed.principalId !== key.principalId
+      ) {
+        throw new ResultHandleExpiredError();
+      }
+      this.entries.delete(handle);
+      this.entries.set(handle, { ...warmed, lastUsedAt: now });
+      return warmed.document;
+    }
+    this.remember(handle, document, payload.byteSize, key, now);
     return document;
   }
 
-  private putSync(
+  private remember(
+    handle: string,
     document: unknown,
     bytes: number,
     key: PrincipalScope,
-  ): string {
-    const handle = this.mintHandle(key);
-    const now = this.nowFn();
+    now: number,
+  ): void {
     this.entries.set(handle, {
       document,
       bytes,
@@ -373,8 +376,18 @@ export class ResultHandleRegistry {
       (this.tenantCounts.get(key.tenantId) ?? 0) + 1,
     );
     this.evict(key, now);
+  }
 
-    if (this.blobStore) {
+  private putSync(
+    document: unknown,
+    bytes: number,
+    key: PrincipalScope,
+  ): string {
+    const handle = this.mintHandle(key);
+    const now = this.nowFn();
+    this.remember(handle, document, bytes, key, now);
+
+    if (this.blobStore && this.entries.has(handle)) {
       const serialized = JSON.stringify(document);
       void this.blobStore
         .put(handle, serialized, {
@@ -398,34 +411,26 @@ export class ResultHandleRegistry {
   ): Promise<string> {
     const handle = this.mintHandle(key);
     const now = this.nowFn();
-    this.entries.set(handle, {
-      document,
-      bytes,
-      createdAt: now,
-      expiresAt: now + this.ttlMs,
-      lastUsedAt: now,
-      tenantId: key.tenantId,
-      principalId: key.principalId,
-    });
-    this.totalBytes += bytes;
-    const pKey = this.scopedPrincipal(key);
-    this.principalCounts.set(pKey, (this.principalCounts.get(pKey) ?? 0) + 1);
-    this.tenantCounts.set(
-      key.tenantId,
-      (this.tenantCounts.get(key.tenantId) ?? 0) + 1,
-    );
-    this.evict(key, now);
-
+    const serialized = this.blobStore ? JSON.stringify(document) : undefined;
     if (this.blobStore) {
-      const serialized = JSON.stringify(document);
-      await this.blobStore.put(handle, serialized, {
+      // Persist before exposing the handle in memory so a storage failure
+      // never leaves a handle that reports success but cannot survive.
+      await this.blobStore.put(handle, serialized as string, {
         tenantId: key.tenantId,
         principalId: key.principalId,
         ttlMs: this.ttlMs,
         maxByteSize: this.maxBytes,
       });
     }
-
+    this.remember(handle, document, bytes, key, now);
+    if (!this.entries.has(handle) && this.blobStore) {
+      await this.blobStore
+        .delete(handle, {
+          tenantId: key.tenantId,
+          principalId: key.principalId,
+        })
+        .catch(() => undefined);
+    }
     return handle;
   }
 

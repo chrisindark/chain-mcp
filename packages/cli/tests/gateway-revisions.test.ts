@@ -246,11 +246,12 @@ contracts: []
 
     expect(code).toBe(0);
     const output = JSON.parse(lines.join("\n")) as {
-      revision: { revisionId: string; status: string };
+      revision: { revisionId: string; status: string; active: boolean };
     };
     expect(output.revision).toMatchObject({
       revisionId: first.revisionId,
       status: "disabled",
+      active: false,
     });
     expect(await readState()).toEqual({
       active: undefined,
@@ -345,6 +346,7 @@ contracts: []
       { stderr: (line) => errors.push(line) },
     );
     expect(disabledCode).toBe(1);
+    expect(errors.join("\n")).toContain("REVISION_REGISTRY_DISABLED");
     expect(errors.join("\n")).toContain("revisionRegistry.enabled");
   });
 
@@ -373,6 +375,7 @@ contracts: []
     );
 
     expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("TENANT_REQUIRED");
     expect(errors.join("\n")).toContain("--tenant");
   });
 });

@@ -642,7 +642,7 @@ describe("serveHttp transport and inbound auth", () => {
         version: "1.0.0",
         deps: [
           { name: "cache", ok: true },
-          { name: "rate-limiter", ok: true, degraded: true },
+          { name: "rate-limiter", ok: true },
         ],
       });
     } finally {

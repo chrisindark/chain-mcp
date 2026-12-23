@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
   InMemoryCacheStore,
@@ -478,8 +479,18 @@ export const JsonNavigationConfigSchema = z
           .default(8_000_000),
         /** Handle TTL in ms. Defaults to 600,000 (10 minutes). */
         ttlMs: z.number().int().min(1).max(86_400_000).default(600_000),
-        /** Minimum document bytes before a handle is returned by the auto path. Defaults to 0. */
+        /**
+         * Minimum document bytes used by the programmatic `storeIfLarge`
+         * helpers; `json_create_handle` always stores. Defaults to 0.
+         */
         minBytes: z.number().int().min(0).max(100_000_000).default(0),
+        /**
+         * Stable HMAC secret for handle opacity/verification. Designated secret
+         * field (`${VAR}` accepted). When omitted with storage enabled, the
+         * loader provisions and persists a random secret in the storage driver
+         * so handles resolve after restarts and across replicas.
+         */
+        secret: z.string().min(1).optional(),
       })
       .strict()
       .prefault({}),
@@ -1337,8 +1348,10 @@ export function createNavigationLimitsFromConfig(
 export function createHandleRegistryOptionsFromConfig(
   config: JsonNavigationConfig,
   storageDriver?: StorageDriver,
+  secret?: string,
 ): HandleRegistryOptions | undefined {
   if (!config.handles.enabled) return undefined;
+  const effectiveSecret = secret ?? config.handles.secret;
   return {
     ...(storageDriver !== undefined ? { storageDriver } : {}),
     maxPerPrincipal: config.handles.maxPerPrincipal,
@@ -1348,7 +1361,46 @@ export function createHandleRegistryOptionsFromConfig(
     maxTotalBytes: config.handles.maxTotalBytes,
     ttlMs: config.handles.ttlMs,
     minBytes: config.handles.minBytes,
+    ...(effectiveSecret !== undefined ? { secret: effectiveSecret } : {}),
   };
+}
+
+const HANDLE_SECRET_NAMESPACE = "chainmcp_handle_secrets";
+const HANDLE_SECRET_KEY = "hmac_secret";
+
+async function loadOrCreatePersistentHandleSecret(
+  storageDriver: StorageDriver,
+): Promise<string> {
+  const store = storageDriver.getKeyValueStore<string>(HANDLE_SECRET_NAMESPACE);
+  const existing = await store.get(HANDLE_SECRET_KEY);
+  if (typeof existing === "string" && existing.length > 0) {
+    return existing;
+  }
+  const generated = randomBytes(32).toString("base64url");
+  await store.set(HANDLE_SECRET_KEY, generated);
+  // Concurrent first starts can race; re-read and converge on the stored value.
+  const winner = await store.get(HANDLE_SECRET_KEY);
+  return typeof winner === "string" && winner.length > 0 ? winner : generated;
+}
+
+/**
+ * Async variant used by CLI and generated-server startup. Resolves the handle
+ * secret from `jsonNavigation.handles.secret` when configured; otherwise, with
+ * a storage driver, provisions and persists a random secret in that store so
+ * handles survive restarts and can be resolved by sibling replicas. Without
+ * storage the registry keeps its per-process random secret.
+ */
+export async function loadHandleRegistryOptionsFromConfig(
+  config: JsonNavigationConfig,
+  storageDriver?: StorageDriver,
+): Promise<HandleRegistryOptions | undefined> {
+  if (!config.handles.enabled) return undefined;
+  const secret =
+    config.handles.secret ??
+    (storageDriver !== undefined
+      ? await loadOrCreatePersistentHandleSecret(storageDriver)
+      : undefined);
+  return createHandleRegistryOptionsFromConfig(config, storageDriver, secret);
 }
 
 /**
@@ -1630,7 +1682,7 @@ async function probeWithTimeout(
 ): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
+    const outcome = await Promise.race([
       Promise.resolve().then(action),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1640,7 +1692,7 @@ async function probeWithTimeout(
         timer.unref();
       }),
     ]);
-    return true;
+    return outcome !== false;
   } catch {
     return false;
   } finally {
@@ -1653,6 +1705,7 @@ export function buildReadinessDeps(
   options?: {
     rateLimiter?: RateLimiter | undefined;
     cacheStore?: CacheStore | undefined;
+    storageDriver?: StorageDriver | undefined;
   },
 ): ReadinessDep[] {
   const deps: ReadinessDep[] = [];
@@ -1690,6 +1743,15 @@ export function buildReadinessDeps(
         probeWithTimeout(() =>
           Promise.resolve(store.client.get("chainmcp:readiness:probe")),
         ),
+    });
+  }
+
+  if (config.storage.enabled && options?.storageDriver !== undefined) {
+    const driver = options.storageDriver;
+    deps.push({
+      name: "storage",
+      // `ping()` is a read-only liveness query for memory/SQLite/PostgreSQL.
+      check: () => probeWithTimeout(() => driver.ping()),
     });
   }
 

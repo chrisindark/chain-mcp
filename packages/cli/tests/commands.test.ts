@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { parse as parseYaml } from "yaml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -440,7 +440,7 @@ components:
       expect(serverSource).toContain(
         "loadTokenizerFromConfig(config.tokenMetrics",
       );
-      expect(serverSource).toContain("baseDir: projectRoot");
+      expect(serverSource).toContain("baseDir: dirname(configPath)");
     });
 
     it("asserts renderServerTs does not fallback to default tenant", () => {
@@ -624,6 +624,33 @@ components:
       // Close server
       await serverHandle.close();
       await serverHandle.closed;
+    });
+
+    it("resolves a nested relative --config path once from the invocation cwd", async () => {
+      const targetDir = join(tempDir, "serve-relative-config");
+      await initCommand({
+        spec: specPath,
+        output: targetDir,
+        cwd: tempDir,
+      });
+      const relativeConfig = relative(
+        process.cwd(),
+        join(targetDir, "chainmcp.config.yaml"),
+      );
+
+      const serverHandle = await serveCommand({
+        config: relativeConfig,
+        transport: "http",
+        host: "127.0.0.1",
+        port: 0,
+      });
+      try {
+        expect(serverHandle.ok).toBe(true);
+        expect(serverHandle.toolCount).toBe(6);
+      } finally {
+        await serverHandle.close();
+        await serverHandle.closed;
+      }
     });
 
     it("fails fast when exact token measurement has no tokenizer source", async () => {

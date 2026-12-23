@@ -140,11 +140,18 @@ Handles are:
 
 - **Tenant- and principal-scoped.** A handle created by one principal
   cannot be navigated by another principal, even in the same tenant, and a
-  handle created in one tenant cannot be navigated in another.
+  handle created in one tenant cannot be navigated in another. In an
+  unpinned local server with no tenant configured, handles use the empty
+  tenant scope.
 - **Opaque.** `rhv1.<counter>.<tag>` — the tenant and principal ids are
   never embedded (the tag is an HMAC of `tenantId|principalId|counter`
   under a per-registry secret), so a tampered handle fails verification
-  and cannot be rebound to another scope.
+  and cannot be rebound to another scope. Set `jsonNavigation.handles.secret`
+  (a designated secret field, `${VAR}` accepted) to share the secret across
+  processes; when storage is enabled and no secret is configured, startup
+  provisions and persists a random secret in the storage driver so handles
+  survive restarts and resolve across replicas. Without storage and without a
+  configured secret, the secret is per-process and handles are process-local.
 - **Bounded and TTL'd.** Per-principal LRU (`maxPerPrincipal`, default
   50), per-tenant cap (`maxPerTenant`, default 250), absolute cap
   (`maxTotal`, default 1,000), per-document byte cap (`maxBytes`, default

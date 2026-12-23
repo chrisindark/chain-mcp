@@ -379,6 +379,7 @@ export async function gatewayServeCommand(
           deps: buildReadinessDeps(config, {
             rateLimiter,
             cacheStore: cache?.store,
+            storageDriver: revisionStorage,
           }),
         },
         ...(options.signal !== undefined ? { signal: options.signal } : {}),

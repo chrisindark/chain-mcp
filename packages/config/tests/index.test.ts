@@ -13,6 +13,7 @@ import {
   createLoggerFromConfig,
   createNavigationLimitsFromConfig,
   createOtlpIngestionSinkFromConfig,
+  loadHandleRegistryOptionsFromConfig,
   createRateLimiterFromConfig,
   createStorageDriverFromConfig,
   createTokenizerFromConfig,
@@ -42,6 +43,7 @@ import {
   type ToolDefinition,
 } from "@chainmcp/core";
 import { RedisCacheStore, type RedisCacheClient } from "@chainmcp/cache-redis";
+import { ResultHandleRegistry } from "@chainmcp/json-navigation";
 import {
   MemoryStorageDriver,
   PostgresStorageDriver,
@@ -581,6 +583,25 @@ describe("rateLimit configuration and factory", () => {
   it("buildReadinessDeps is empty when no Redis dependencies are configured", () => {
     const config = parseConfig({ version: 1, name: "no-deps" });
     expect(buildReadinessDeps(config, {})).toEqual([]);
+  });
+
+  it("buildReadinessDeps probes storage ping when storage is enabled", async () => {
+    const driver = new MemoryStorageDriver();
+    await driver.init();
+    const config = parseConfig({
+      version: 1,
+      name: "storage-ready",
+      storage: { enabled: true, driver: "memory" },
+    });
+    try {
+      const deps = buildReadinessDeps(config, { storageDriver: driver });
+      expect(deps.map((dep) => dep.name)).toEqual(["storage"]);
+      await expect(deps[0]!.check()).resolves.toBe(true);
+      await driver.close();
+      await expect(deps[0]!.check()).resolves.toBe(false);
+    } finally {
+      await driver.close().catch(() => undefined);
+    }
   });
 
   it("buildReadinessDeps probes the Redis client and never writes (fail-closed limiter)", async () => {
@@ -1182,6 +1203,67 @@ describe("buildExecutorOptions and buildRuntimeOptions", () => {
       expect(
         createHandleRegistryOptionsFromConfig(config.jsonNavigation),
       ).toBeUndefined();
+    });
+
+    it("maps a configured handle secret into registry options", () => {
+      const config = parseConfig({
+        version: 1,
+        name: "test",
+        jsonNavigation: { handles: { secret: "configured-secret" } },
+      });
+      expect(
+        createHandleRegistryOptionsFromConfig(config.jsonNavigation),
+      ).toMatchObject({ secret: "configured-secret" });
+    });
+
+    it("provisions and reuses a persisted handle secret when storage is enabled", async () => {
+      const driver = new MemoryStorageDriver();
+      await driver.init();
+      try {
+        const config = parseConfig({
+          version: 1,
+          name: "test",
+          jsonNavigation: { handles: { enabled: true } },
+        });
+        const first = await loadHandleRegistryOptionsFromConfig(
+          config.jsonNavigation,
+          driver,
+        );
+        const second = await loadHandleRegistryOptionsFromConfig(
+          config.jsonNavigation,
+          driver,
+        );
+        expect(first?.secret).toBeTypeOf("string");
+        expect(second?.secret).toBe(first?.secret);
+        const registryOne = new ResultHandleRegistry(first);
+        const registryTwo = new ResultHandleRegistry(second);
+        const key = { tenantId: "tenant-1", principalId: "alice" };
+        const handle = await registryOne.storeAsync({ hello: "restart" }, key);
+        await expect(registryTwo.resolveAsync(handle, key)).resolves.toEqual({
+          hello: "restart",
+        });
+      } finally {
+        await driver.close();
+      }
+    });
+
+    it("prefers a configured handle secret over storage provisioning", async () => {
+      const driver = new MemoryStorageDriver();
+      await driver.init();
+      try {
+        const config = parseConfig({
+          version: 1,
+          name: "test",
+          jsonNavigation: { handles: { secret: "configured-secret" } },
+        });
+        const options = await loadHandleRegistryOptionsFromConfig(
+          config.jsonNavigation,
+          driver,
+        );
+        expect(options?.secret).toBe("configured-secret");
+      } finally {
+        await driver.close();
+      }
     });
 
     it("maps config into NavigationLimits", () => {

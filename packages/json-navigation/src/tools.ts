@@ -24,12 +24,16 @@ function parseJsonInput(raw: unknown): unknown {
 }
 
 function scopeOf(context: ToolContext): PrincipalScope {
-  if (!context.tenantId || !context.principal?.id) {
+  const principalId = context.principal?.id;
+  if (!principalId) {
     throw new JsonNavigationError(
-      "Result-handle navigation requires a tenant and principal in the tool context",
+      "Result-handle navigation requires a principal in the tool context",
     );
   }
-  return { tenantId: context.tenantId, principalId: context.principal.id };
+  // An unpinned single-tenant deployment (local stdio/HTTP without auth or an
+  // explicit tenant) carries an empty tenant id. That is still a distinct
+  // scope; multi-tenant runtimes reject empty tenants before tool execution.
+  return { tenantId: context.tenantId ?? "", principalId };
 }
 
 /**

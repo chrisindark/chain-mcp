@@ -19,6 +19,9 @@ chainmcp gateway revisions [--config <path>] [--tenant <id>] [--contract <name>]
 chainmcp gateway activate --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
 chainmcp gateway rollback --contract <name> --revision <id> [--config <path>] [--tenant <id>] [--json]
 chainmcp gateway disable --contract <name> [--config <path>] [--tenant <id>] [--json]
+  # failures use stable codes: REVISION_REGISTRY_DISABLED, TENANT_REQUIRED,
+  # REVISION_STORE_UNAVAILABLE, REVISION_ARGUMENT_REQUIRED, REVISION_NOT_FOUND,
+  # REVISION_CONFLICT, INVALID_REVISION_STATE, CONTRACT_NOT_FOUND
 chainmcp dev [--config <path>] [--spec <path|url>] [--base-url <url>] [--allow-http] [--tenant <id>]
 chainmcp export [--config <path>] [--spec <path|url>] [--output <dir>] [--allow-http] [--force] [--check] [--require-contract] [--local-deps <path>] [--workspace-deps]
 chainmcp config explain [--config <path>] [--json]

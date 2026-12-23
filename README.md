@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start (npm Registry)
 
-The latest published npm release under the `@chainmcp` scope is `0.11.0`, matching this repository. To run the current tree without the registry, use [Quick Start (Local Clone)](#quick-start-local-clone).
+Published releases under the `@chainmcp` scope are available on npm; run `npm view @chainmcp/cli version` for the latest published version. To run the current tree without the registry, use [Quick Start (Local Clone)](#quick-start-local-clone).
 
 ### 1. Initialize a Project from an OpenAPI Spec
 
@@ -162,7 +162,7 @@ These are initial architectural choices and may change through documented archit
 
 ## Project status
 
-ChainMcp is pre-1.0 (currently version `0.11.0`). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
+ChainMcp is pre-1.0 (see `package.json` for the current version). The release gates recorded in `RELEASES.md` are not yet complete, including long-running and production-traffic validation. Do not treat this repository as a 1.0 release.
 
 The repository contains 16 workspace packages:
 
@@ -183,7 +183,7 @@ The repository contains 16 workspace packages:
 - `@chainmcp/gateway`: multi-tenant dynamic gateway with atomic contract revisions and rollback.
 - `@chainmcp/cli`: developer CLI commands for scaffolding, building, diffing, and serving.
 
-Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. Code capabilities must cite an executable test (a `tests/` path or `*.test.*`/`*.spec.*` file); only a `docOnly` entry may cite documentation, for negative claims such as an unimplemented store. Drift fails the command with a non-zero exit code. For this branch, `pnpm check` and `pnpm docs:check` both passed before the previous push; exact command output is in the CI logs.
+Run `pnpm install` followed by `pnpm check` from the repository root to run formatting, linting, custom ESLint blocking-I/O rules, package builds, type checking, unit tests, resilience tests, and SBOM checks. The same command also runs `pnpm docs:check`, which validates that every documented capability points to a real test file or exported API. Code capabilities must cite an executable test (a `tests/` path or `*.test.*`/`*.spec.*` file); only a `docOnly` entry may cite documentation, for negative claims such as an unimplemented store. Drift fails the command with a non-zero exit code. CI runs `pnpm check` and `pnpm docs:check` on every push and pull request.
 
 ## CLI commands
 

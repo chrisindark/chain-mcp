@@ -215,9 +215,9 @@ import {
   buildExecutorOptions,
   buildReadinessDeps,
   buildRuntimeOptions,
-  createHandleRegistryOptionsFromConfig,
   createNavigationLimitsFromConfig,
   createStorageDriverFromConfig,
+  loadHandleRegistryOptionsFromConfig,
   loadTokenizerFromConfig,
   logRateLimiterStartup,
   parseConfig,
@@ -550,7 +550,7 @@ export async function runServer(options?: RunServerOptions) {
   const config = parseConfig(resolveConfigSecrets(rawConfig).config);
 
   const tokenizer = await loadTokenizerFromConfig(config.tokenMetrics, {
-    baseDir: projectRoot,
+    baseDir: dirname(configPath),
   });
   const runtimeOptions = buildRuntimeOptions(
     config,
@@ -687,15 +687,16 @@ export async function runServer(options?: RunServerOptions) {
   }
 
   // Register JSON navigation tools if enabled
+  let handleStorageDriver: ReturnType<typeof createStorageDriverFromConfig>;
   if (config.jsonNavigation.enabled) {
     const limits = createNavigationLimitsFromConfig(config.jsonNavigation);
-    const storageDriver = createStorageDriverFromConfig(config.storage);
-    if (storageDriver) {
-      await storageDriver.init();
+    handleStorageDriver = createStorageDriverFromConfig(config.storage);
+    if (handleStorageDriver) {
+      await handleStorageDriver.init();
     }
-    const handles = createHandleRegistryOptionsFromConfig(
+    const handles = await loadHandleRegistryOptionsFromConfig(
       config.jsonNavigation,
-      storageDriver,
+      handleStorageDriver,
     );
     const navTools = createJsonNavigationTools(limits, handles);
     for (const navTool of navTools) {
@@ -780,6 +781,7 @@ export async function runServer(options?: RunServerOptions) {
           deps: buildReadinessDeps(config, {
             rateLimiter: runtimeOptions.rateLimiter,
             cacheStore: runtimeOptions.cache?.store,
+            storageDriver: handleStorageDriver,
           }),
         },
         ...(options?.signal !== undefined ? { signal: options.signal } : {}),
