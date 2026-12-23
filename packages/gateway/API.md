@@ -8,7 +8,12 @@ The `@chainmcp/gateway` package implements the multi-tenant dynamic gateway, ver
 
 ```ts
 export type ContractRevisionStatus =
-  "candidate" | "active" | "disabled" | "superseded" | "rolled_back";
+  | "candidate"
+  | "active"
+  | "disabled"
+  | "superseded"
+  | "rolled_back"
+  | "rejected";
 
 export interface ContractDestinationPolicy {
   readonly baseUrl: string;
@@ -187,12 +192,15 @@ export interface DynamicGatewayOptions {
 
 ### Curated bundles (ADR 0038)
 
-`publishBundle({ tenantId, id, tools, maxTools?, autoActivate? })` resolves a
+`publishBundle({ tenantId, id, tools, maxTools?, autoActivate?, metadata? })` resolves a
 selection of `{ contract, tool, revisionId?, name?, prefix?, description?,
 projection?, cache? }` references across contracts of one tenant and publishes
 the derived contract `bundle:<id>`. Bundle tools delegate to the source
 revision's handlers; the resolved selection and pinned source revision IDs are
-stored in `metadata.bundle` (`BundleDefinition`). The source destination
+stored in `metadata.bundle` (`BundleDefinition`), merged with any caller
+`metadata` (for example `metadata.proposal` for admin HITL proposals). The
+`BundleResolvedTool` definition records `projection`/`cache` overrides so the
+bundle content hash and ejection are reproducible. The source destination
 allowlists are intersected, required scopes are unioned, and limits take the
 tightest value. Publishing fails closed with `BUNDLE_EMPTY`, `BUNDLE_TOO_LARGE`,
 `BUNDLE_SOURCE_MISSING`, `TOOL_NAME_COLLISION`, `DESTINATION_INVALID`, or

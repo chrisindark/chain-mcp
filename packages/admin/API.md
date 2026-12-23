@@ -103,25 +103,32 @@ are fixed per code and never include store paths or record contents.
 
 ### Routes
 
-| Method | Path                                                                 | Purpose                                                      |
-| ------ | -------------------------------------------------------------------- | ------------------------------------------------------------ |
-| GET    | `/` and `/ui/app.js`, `/ui/app.css`                                  | Operator console                                             |
-| GET    | `/api/v1`                                                            | Service metadata                                             |
-| GET    | `/api/v1/healthz`                                                    | Liveness (unauthenticated)                                   |
-| GET    | `/api/v1/contracts`                                                  | Contracts visible to the token                               |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools and revisions                                   |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                                             |
-| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One revision                                                 |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors                                         |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and lower statically                                |     | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored superseded revision                       |
-| GET    | `/api/v1/tenants/{tenant}/bundles`                                   | List curated bundles for the tenant                          |
-| POST   | `/api/v1/tenants/{tenant}/bundles`                                   | Publish a curated bundle                                     |
-| GET    | `/api/v1/tenants/{tenant}/bundles/{id}`                              | Bundle tools, destination and revision history               |
-| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)     |
-| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`) |
-| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle (`TOOL_NOT_FOUND` on direct calls)        |
-| POST   | `/api/v1/tenants/{tenant}/specs`                                     | Compile and record an OpenAPI draft spec                     |
+| Method | Path                                                                 | Purpose                                                       |
+| ------ | -------------------------------------------------------------------- | ------------------------------------------------------------- |
+| GET    | `/` and `/ui/app.js`, `/ui/app.css`                                  | Operator console                                              |
+| GET    | `/api/v1`                                                            | Service metadata                                              |
+| GET    | `/api/v1/healthz`                                                    | Liveness (unauthenticated)                                    |
+| GET    | `/api/v1/contracts`                                                  | Contracts visible to the token                                |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                | Active tools and revisions                                    |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`            | Revision history                                              |
+| GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}` | One revision                                                  |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`             | Validate descriptors                                          |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`              | Validate and lower statically                                 |     | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`             | Republish a stored superseded revision                        |
+| GET    | `/api/v1/tenants/{tenant}/bundles`                                   | List curated bundles for the tenant                           |
+| POST   | `/api/v1/tenants/{tenant}/bundles`                                   | Publish a curated bundle                                      |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}`                              | Bundle tools, destination and revision history                |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)      |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`)  |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle (`TOOL_NOT_FOUND` on direct calls)         |
+| POST   | `/api/v1/tenants/{tenant}/bundles/preview`                           | Preview exact tools/list declarations and token cost          |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/snippets`                     | Bundle-scoped client snippets (server name `bundle-<id>`)     |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                    | List pending HITL bundle proposals                            |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                    | Create a pending bundle proposal (diff + savings in response) |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}`         | Pending proposal diff and savings                             |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/approve` | Approve and activate a pending proposal                       |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/reject`  | Reject a pending proposal (status becomes `rejected`)         |
+| POST   | `/api/v1/tenants/{tenant}/specs`                                     | Compile and record an OpenAPI draft spec                      |
 
 All tenant routes require `Authorization: Bearer <token>` and check the token's
 tenant scope before resolving the contract binding. Bodies must be
@@ -184,6 +191,18 @@ Guardrails and their errors:
 Source destination allowlists are intersected (a bundle cannot reach a host
 its sources could not), required scopes are the union, and limits take the
 tightest value across sources. A rejected publish writes nothing.
+
+Bundle detail includes `proposals` (pending candidates carrying
+`metadata.proposal`) and bundle status can be `draft | proposal | active |
+disabled | rejected`. `GET /api/v1/proposals` and tenant proposals include
+`bundleProposals` and `bundleProposalCount` alongside contract `proposals`.
+`POST .../bundles/preview` returns the exact `tools/list` declarations
+(`name`, `description`, `inputSchema`), source references, intersected
+destination, required scopes, source revision IDs, and
+`estimatedDeclarationTokens` using the configured tokenizer. Snippets and
+diffs pass through `redactConfigSecrets` where config is included.
+The meta-MCP server exposes `chainmcp_list_bundles`, `chainmcp_get_bundle`,
+`chainmcp_publish_bundle`, and `chainmcp_manage_bundle`.
 
 Bundle revisions are ordinary gateway contract revisions for `bundle:<id>`:
 they appear in the gateway revision store and follow the same activation,

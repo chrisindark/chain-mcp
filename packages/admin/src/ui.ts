@@ -74,6 +74,112 @@ export const ADMIN_INDEX_HTML = `<!doctype html>
         </p>
       </section>
 
+      <section class="card" id="bundles-section">
+        <div class="card-heading">
+          <h2>Bundles &amp; Multi-Spec Workflow</h2>
+          <span class="badge" id="bundle-budget-badge">0 / 40 tools</span>
+        </div>
+        <p class="hint">
+          Build a curated tool surface across contracts/specs. Select operations from
+          bound source contracts, shape names, then publish a <code>bundle:&lt;id&gt;</code>
+          contract. Publishing uses the admin API only; missing sources, collisions, and
+          oversize selections fail closed.
+        </p>
+
+        <div class="grid">
+          <label>
+            Tenant
+            <input id="bundle-tenant" spellcheck="false" placeholder="tenant-a" />
+          </label>
+          <label>
+            Bundle id
+            <input id="bundle-id" spellcheck="false" placeholder="agent-core" />
+          </label>
+        </div>
+        <div class="grid">
+          <label>
+            Max tools
+            <input id="bundle-max-tools" type="number" min="1" max="10000" value="40" />
+          </label>
+          <label>
+            Publish mode
+            <select id="bundle-mode">
+              <option value="direct">Publish and activate directly</option>
+              <option value="proposal">Submit as HITL proposal</option>
+            </select>
+          </label>
+        </div>
+        <div class="actions">
+          <button id="bundle-load-sources" type="button" class="secondary">Refresh source inventory</button>
+          <button id="bundle-load-list" type="button" class="secondary">Load bundles</button>
+          <button id="bundle-publish" type="button" class="primary">Publish bundle</button>
+          <span id="bundle-status" class="status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="grid" style="margin-top:0.75rem;">
+          <label>
+            Proposal author (HITL mode)
+            <input id="bundle-proposed-by" spellcheck="false" placeholder="operator" />
+          </label>
+          <label>
+            Proposal reason (HITL mode)
+            <input id="bundle-proposal-reason" spellcheck="false" placeholder="Optional rationale" />
+          </label>
+        </div>
+
+        <div class="grid" style="margin-top:0.75rem;">
+          <label>
+            Spec intake (bound contract name)
+            <input id="bundle-spec-contract" spellcheck="false" placeholder="contract name" />
+          </label>
+          <label>
+            Spec URL (optional)
+            <input id="bundle-spec-url" spellcheck="false" placeholder="https://..." />
+          </label>
+        </div>
+        <label for="bundle-spec-content">Spec content (drop or paste OpenAPI JSON/YAML; leave empty to use URL or file)</label>
+        <textarea id="bundle-spec-content" rows="6" spellcheck="false" placeholder="Drop a .yaml/.json file or paste spec content here"></textarea>
+        <div class="grid" style="margin-top:0.5rem;">
+          <label>
+            Spec file upload
+            <input id="bundle-spec-file" type="file" accept=".json,.yaml,.yml,application/json,text/yaml" />
+          </label>
+        </div>
+        <div class="actions">
+          <button id="bundle-spec-intake" type="button" class="secondary">Ingest spec draft</button>
+        </div>
+
+        <h3 style="margin-top:1rem;font-size:0.9rem;">Sources</h3>
+        <div id="bundle-sources-list" class="tools-list">
+          <p class="hint">Load contracts to see sources. Sources can be checked, filtered, or removed from the bundle draft.</p>
+        </div>
+
+        <h3 style="margin-top:1rem;font-size:0.9rem;">Operation inventory</h3>
+        <label for="bundle-inventory-search">Search operations</label>
+        <input id="bundle-inventory-search" spellcheck="false" placeholder="filter by contract, method, path, or tool name" />
+        <div id="bundle-inventory" class="tools-list">
+          <p class="hint">Load sources to see selectable operations across contracts.</p>
+        </div>
+
+        <h3 style="margin-top:1rem;font-size:0.9rem;">Bundle composer</h3>
+        <div id="bundle-composer" class="tools-list">
+          <p class="hint">No tools selected.</p>
+        </div>
+
+        <div class="playground-tokens" style="margin-top:0.75rem;">
+          <span class="token-metric">Selected: <strong id="bundle-selected-count">0</strong></span>
+          <span class="token-metric">Budget: <strong id="bundle-budget-count">40</strong></span>
+          <span class="token-metric">Est. declaration tokens: <strong id="bundle-token-estimate">0</strong> <span class="hint" id="bundle-token-hint" style="margin:0;">(configured tokenizer via preview)</span></span>
+        </div>
+
+        <h3 style="margin-top:1rem;font-size:0.9rem;">tools/list preview (exact declarations)</h3>
+        <pre id="bundle-preview" class="code-block" aria-live="polite">[]</pre>
+
+        <h3 style="margin-top:1rem;font-size:0.9rem;">Published bundles</h3>
+        <div id="bundle-list" class="tools-list">
+          <p class="hint">Load bundles to inspect revisions and lifecycle actions.</p>
+        </div>
+      </section>
+
       <section class="card" id="playground-section">
         <div class="card-heading">
           <h2>Interactive Projection Playground</h2>
@@ -999,7 +1105,11 @@ export const ADMIN_APP_JS = `(function () {
     document.getElementById("preview"),
     document.getElementById("publish"),
     document.getElementById("rollback"),
-    document.getElementById("example")
+    document.getElementById("example"),
+    document.getElementById("bundle-load-sources"),
+    document.getElementById("bundle-load-list"),
+    document.getElementById("bundle-publish"),
+    document.getElementById("bundle-spec-intake")
   ];
   var contracts = [];
 
@@ -1060,11 +1170,12 @@ export const ADMIN_APP_JS = `(function () {
 
   async function request(method, path, body) {
     var headers = { authorization: authorization() };
-    if (body !== undefined) headers["content-type"] = "application/json";
+    var isForm = typeof FormData !== "undefined" && body instanceof FormData;
+    if (body !== undefined && !isForm) headers["content-type"] = "application/json";
     var response = await fetch(path, {
       method: method,
       headers: headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : (isForm ? body : JSON.stringify(body)),
       cache: "no-store",
       credentials: "omit"
     });
@@ -1076,6 +1187,809 @@ export const ADMIN_APP_JS = `(function () {
       payload = text;
     }
     return { status: response.status, ok: response.ok, payload: payload };
+  }
+
+  var bundleTenantInput = document.getElementById("bundle-tenant");
+  var bundleIdInput = document.getElementById("bundle-id");
+  var bundleMaxToolsInput = document.getElementById("bundle-max-tools");
+  var bundleSourceSelect = document.getElementById("bundle-source-contract");
+  var bundleSourcesList = document.getElementById("bundle-sources-list");
+  var bundleInventory = document.getElementById("bundle-inventory");
+  var bundleInventorySearch = document.getElementById("bundle-inventory-search");
+  var bundleComposer = document.getElementById("bundle-composer");
+  var bundleListEl = document.getElementById("bundle-list");
+  var bundlePreview = document.getElementById("bundle-preview");
+  var bundleStatus = document.getElementById("bundle-status");
+  var bundleSelectedCount = document.getElementById("bundle-selected-count");
+  var bundleBudgetCount = document.getElementById("bundle-budget-count");
+  var bundleBudgetBadge = document.getElementById("bundle-budget-badge");
+  var bundleTokenEstimate = document.getElementById("bundle-token-estimate");
+  var bundleTokenHint = document.getElementById("bundle-token-hint");
+  var bundleModeSelect = document.getElementById("bundle-mode");
+  var bundleProposedByInput = document.getElementById("bundle-proposed-by");
+  var bundleProposalReasonInput = document.getElementById("bundle-proposal-reason");
+  var bundleSpecContractInput = document.getElementById("bundle-spec-contract");
+  var bundleSpecUrlInput = document.getElementById("bundle-spec-url");
+  var bundleSpecContent = document.getElementById("bundle-spec-content");
+  var bundleSpecFileInput = document.getElementById("bundle-spec-file");
+  var bundleSpecIntakeBtn = document.getElementById("bundle-spec-intake");
+  var bundleLoadSourcesBtn = document.getElementById("bundle-load-sources");
+  var bundleLoadListBtn = document.getElementById("bundle-load-list");
+  var bundlePublishBtn = document.getElementById("bundle-publish");
+  var bundleSelection = [];
+  var bundleSources = [];
+  var bundlePreviewTimer = null;
+
+  function setBundleStatus(message, kind) {
+    if (!bundleStatus) return;
+    bundleStatus.textContent = message;
+    bundleStatus.className = "status" + (kind ? " " + kind : "");
+  }
+
+  function defaultBundleTenant() {
+    try { return selectedContract().tenantId; } catch (e) { return ""; }
+  }
+
+  function activeBundleTenant() {
+    return (bundleTenantInput && bundleTenantInput.value.trim()) || defaultBundleTenant();
+  }
+
+  function syncBundleTenant() {
+    if (!bundleTenantInput) return;
+    var tenant = defaultBundleTenant();
+    if (tenant && !bundleTenantInput.value.trim()) bundleTenantInput.value = tenant;
+  }
+
+  function tenantScopedPath(suffix) {
+    var tenant = activeBundleTenant();
+    if (!tenant) throw new Error("Load contracts and choose a tenant first");
+    return "/api/v1/tenants/" + encodeURIComponent(tenant) + suffix;
+  }
+
+  function estimateDeclarationTokens(tool) {
+    var schema = tool.inputSchema ? JSON.stringify(tool.inputSchema) : "{}";
+    var text = String(tool.name || "") + "\n" + String(tool.description || "") + "\n" + schema;
+    return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  function bundleVisibleName(entry) {
+    return (entry.prefix ? entry.prefix + "__" : "") + (entry.name || entry.tool);
+  }
+
+  function descriptionQuality(description) {
+    var text = String(description || "").trim();
+    if (!text) return { label: "missing", cls: "disabled" };
+    if (text.length < 24) return { label: "short", cls: "warn" };
+    return { label: "detailed", cls: "enabled" };
+  }
+
+  function projectionFromText(includeText, excludeText) {
+    var include = String(includeText || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    var exclude = String(excludeText || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    if (include.length > 0) return { include: include };
+    if (exclude.length > 0) return { exclude: exclude };
+    return undefined;
+  }
+
+  function bundleToolRefs() {
+    return bundleSelection.map(function (entry) {
+      var ref = { contract: entry.contract, tool: entry.tool, revisionId: entry.revisionId };
+      if (entry.name && entry.name !== entry.tool) ref.name = entry.name;
+      if (entry.prefix) ref.prefix = entry.prefix;
+      if (entry.description && entry.description !== "") ref.description = entry.description;
+      if (entry.projection) ref.projection = entry.projection;
+      if (entry.cache && entry.cache.ttlSeconds > 0) ref.cache = entry.cache;
+      return ref;
+    });
+  }
+
+  function activeVisibleToolNames() {
+    var names = Object.create(null);
+    for (var i = 0; i < bundleSources.length; i += 1) {
+      var source = bundleSources[i];
+      if (!source.enabled) continue;
+      for (var j = 0; j < source.tools.length; j += 1) {
+        names[source.tools[j].name] = true;
+      }
+    }
+    return names;
+  }
+
+  function computeBundlePreview() {
+    var count = bundleSelection.length;
+    var est = 0;
+    var collisions = [];
+    var seen = Object.create(null);
+    var activeNames = activeVisibleToolNames();
+    var preview = [];
+    for (var i = 0; i < bundleSelection.length; i += 1) {
+      var entry = bundleSelection[i];
+      var visible = bundleVisibleName(entry);
+      est += estimateDeclarationTokens({
+        name: visible,
+        description: entry.description || "",
+        inputSchema: entry.inputSchema
+      });
+      var duplicateInSelection = !!seen[visible];
+      var collidesWithActive = !!activeNames[visible];
+      var collision = duplicateInSelection || collidesWithActive;
+      if (collision) collisions.push(visible);
+      seen[visible] = true;
+      preview.push({
+        name: visible,
+        description: entry.description || "",
+        inputSchema: entry.inputSchema || { type: "object" },
+        source: entry.contract + "." + entry.tool,
+        sourceRevisionId: entry.revisionId,
+        method: entry.method || "",
+        path: entry.path || "",
+        projection: entry.projection,
+        cache: entry.cache,
+        collision: collision
+      });
+    }
+    return { preview: preview, est: est, collisions: collisions };
+  }
+
+  function refreshBundlePreview() {
+    var max = parseInt(bundleMaxToolsInput && bundleMaxToolsInput.value, 10) || 40;
+    var count = bundleSelection.length;
+    var computed = computeBundlePreview();
+    if (bundleSelectedCount) bundleSelectedCount.textContent = String(count);
+    if (bundleBudgetCount) bundleBudgetCount.textContent = String(max);
+    if (bundleTokenEstimate) bundleTokenEstimate.textContent = String(computed.est);
+    if (bundleBudgetBadge) {
+      bundleBudgetBadge.textContent = count + " / " + max + " tools";
+      bundleBudgetBadge.className = "badge " + (count > max ? "disabled" : count > 0 ? "enabled" : "");
+    }
+    if (bundlePreview) bundlePreview.textContent = JSON.stringify(computed.preview, null, 2);
+    if (computed.collisions.length > 0) {
+      setBundleStatus("Name collision(s): " + computed.collisions.join(", "), "error");
+    }
+    scheduleBackendPreview();
+  }
+
+  function scheduleBackendPreview() {
+    if (bundlePreviewTimer) clearTimeout(bundlePreviewTimer);
+    if (bundleSelection.length === 0) return;
+    bundlePreviewTimer = setTimeout(function () {
+      bundlePreviewTimer = null;
+      if (bundleSelection.length === 0) return;
+      var id = (bundleIdInput && bundleIdInput.value.trim()) || "preview-bundle";
+      var maxTools = parseInt(bundleMaxToolsInput && bundleMaxToolsInput.value, 10) || 40;
+      request("POST", tenantScopedPath("/bundles/preview"), {
+        id: id,
+        tools: bundleToolRefs(),
+        maxTools: maxTools
+      }).then(function (res) {
+        if (!res.ok) {
+          if (res.payload && res.payload.error) {
+            setBundleStatus("Preview invalid: " + res.payload.error.code + " · " + res.payload.error.message, "error");
+          }
+          return;
+        }
+        if (bundleTokenEstimate) bundleTokenEstimate.textContent = String(res.payload.estimatedDeclarationTokens || 0);
+        if (bundleTokenHint) bundleTokenHint.textContent = "(tokenizer: " + (res.payload.tokenizerId || "configured") + ")";
+        if (bundlePreview) {
+          bundlePreview.textContent = JSON.stringify({
+            revision: "preview",
+            tools: res.payload.tools,
+            destination: res.payload.destination,
+            requiredScopes: res.payload.requiredScopes,
+            sourceRevisionIds: res.payload.sourceRevisionIds,
+            estimatedDeclarationTokens: res.payload.estimatedDeclarationTokens,
+            tokenizerId: res.payload.tokenizerId
+          }, null, 2);
+        }
+      }).catch(function () {});
+    }, 250);
+  }
+
+  function renderBundleComposer() {
+    if (!bundleComposer) return;
+    bundleComposer.textContent = "";
+    if (bundleSelection.length === 0) {
+      var hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "No tools selected. Add tools from the operation inventory.";
+      bundleComposer.appendChild(hint);
+      refreshBundlePreview();
+      return;
+    }
+    for (var i = 0; i < bundleSelection.length; i += 1) {
+      (function (index) {
+        var entry = bundleSelection[index];
+        var row = document.createElement("div");
+        row.className = "tool-item";
+        var info = document.createElement("div");
+        info.className = "tool-info";
+        var header = document.createElement("div");
+        header.className = "tool-header-row";
+        var nm = document.createElement("span");
+        nm.className = "tool-name";
+        nm.textContent = bundleVisibleName(entry);
+        header.appendChild(nm);
+        var src = document.createElement("span");
+        src.className = "hint";
+        src.style.margin = "0";
+        src.textContent = entry.contract + "." + entry.tool + " @ " + String(entry.revisionId || "").slice(0, 12);
+        header.appendChild(src);
+        info.appendChild(header);
+
+        var controls = document.createElement("div");
+        controls.className = "grid";
+        controls.style.marginTop = "0.5rem";
+
+        function addTextControl(labelText, value, placeholder, onInput) {
+          var label = document.createElement("label");
+          label.textContent = labelText;
+          var input = document.createElement("input");
+          input.value = value || "";
+          input.placeholder = placeholder || "";
+          input.addEventListener("input", function () { onInput(input.value); refreshBundlePreview(); });
+          label.appendChild(input);
+          controls.appendChild(label);
+        }
+
+        addTextControl("Prefix", entry.prefix, "optional prefix", function (v) {
+          bundleSelection[index].prefix = v.trim();
+          nm.textContent = bundleVisibleName(bundleSelection[index]);
+        });
+        addTextControl("Name", entry.name || entry.tool, "", function (v) {
+          bundleSelection[index].name = v.trim() || entry.tool;
+          nm.textContent = bundleVisibleName(bundleSelection[index]);
+        });
+        addTextControl("Description override", entry.description || "", "optional", function (v) {
+          bundleSelection[index].description = v;
+        });
+        var initialInclude = entry.projection && entry.projection.include ? entry.projection.include.join(", ") : "";
+        var initialExclude = entry.projection && entry.projection.exclude ? entry.projection.exclude.join(", ") : "";
+        var includeLabel = document.createElement("label");
+        includeLabel.textContent = "Projection include (comma separated)";
+        var includeInput = document.createElement("input");
+        includeInput.value = initialInclude;
+        includeInput.placeholder = "orders, id";
+        includeLabel.appendChild(includeInput);
+        controls.appendChild(includeLabel);
+        var excludeLabel = document.createElement("label");
+        excludeLabel.textContent = "Projection exclude (comma separated)";
+        var excludeInput = document.createElement("input");
+        excludeInput.value = initialExclude;
+        excludeInput.placeholder = "debug, rawLogs";
+        excludeLabel.appendChild(excludeInput);
+        controls.appendChild(excludeLabel);
+        function updateProjection() {
+          bundleSelection[index].projection = projectionFromText(includeInput.value, excludeInput.value);
+          refreshBundlePreview();
+        }
+        includeInput.addEventListener("input", updateProjection);
+        excludeInput.addEventListener("input", updateProjection);
+
+        var cacheLabel = document.createElement("label");
+        cacheLabel.textContent = "Cache TTL seconds (read-only tools only)";
+        var cacheInput = document.createElement("input");
+        cacheInput.type = "number";
+        cacheInput.min = "0";
+        cacheInput.value = entry.cache ? String(entry.cache.ttlSeconds) : "";
+        var mutating = ["post", "put", "patch", "delete"].indexOf(String(entry.method || "").toLowerCase()) !== -1;
+        if (mutating) cacheInput.disabled = true;
+        cacheInput.addEventListener("input", function () {
+          var ttl = parseInt(cacheInput.value, 10);
+          bundleSelection[index].cache = ttl > 0 && !mutating ? { ttlSeconds: ttl } : undefined;
+          refreshBundlePreview();
+        });
+        cacheLabel.appendChild(cacheInput);
+        controls.appendChild(cacheLabel);
+
+        info.appendChild(controls);
+        row.appendChild(info);
+
+        var actions = document.createElement("div");
+        actions.className = "tool-actions";
+        var up = document.createElement("button");
+        up.type = "button"; up.className = "secondary"; up.textContent = "Up";
+        up.disabled = index === 0;
+        up.addEventListener("click", function () {
+          if (index === 0) return;
+          var tmp = bundleSelection[index - 1]; bundleSelection[index - 1] = bundleSelection[index]; bundleSelection[index] = tmp;
+          renderBundleComposer();
+        });
+        var down = document.createElement("button");
+        down.type = "button"; down.className = "secondary"; down.textContent = "Down";
+        down.disabled = index === bundleSelection.length - 1;
+        down.addEventListener("click", function () {
+          if (index >= bundleSelection.length - 1) return;
+          var tmp = bundleSelection[index + 1]; bundleSelection[index + 1] = bundleSelection[index]; bundleSelection[index] = tmp;
+          renderBundleComposer();
+        });
+        var remove = document.createElement("button");
+        remove.type = "button"; remove.className = "secondary"; remove.textContent = "Remove";
+        remove.addEventListener("click", function () {
+          bundleSelection.splice(index, 1);
+          renderBundleComposer();
+        });
+        actions.appendChild(up); actions.appendChild(down); actions.appendChild(remove);
+        row.appendChild(actions);
+        bundleComposer.appendChild(row);
+      })(i);
+    }
+    refreshBundlePreview();
+  }
+
+  function addToolToBundle(source, tool) {
+    for (var i = 0; i < bundleSelection.length; i += 1) {
+      var e = bundleSelection[i];
+      if (e.contract === source.contractName && e.tool === tool.name && e.revisionId === (source.revisionId || "")) {
+        setBundleStatus("Tool already selected: " + source.contractName + "." + tool.name, "error");
+        return;
+      }
+    }
+    bundleSelection.push({
+      contract: source.contractName,
+      revisionId: source.revisionId || "",
+      tool: tool.name,
+      name: tool.name,
+      prefix: "",
+      description: tool.description || "",
+      inputSchema: tool.inputSchema,
+      method: tool.method || "",
+      path: tool.path || "",
+      projection: undefined,
+      cache: undefined
+    });
+    setBundleStatus("Added " + source.contractName + "." + tool.name, "ok");
+    renderBundleComposer();
+  }
+
+  function renderBundleSources() {
+    if (!bundleSourcesList) return;
+    bundleSourcesList.textContent = "";
+    if (bundleSources.length === 0) {
+      var hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "No sources loaded for this tenant. Load contracts or ingest a spec draft.";
+      bundleSourcesList.appendChild(hint);
+      return;
+    }
+    for (var i = 0; i < bundleSources.length; i += 1) {
+      (function (index) {
+        var source = bundleSources[index];
+        var row = document.createElement("div");
+        row.className = "tool-item";
+        var info = document.createElement("div");
+        info.className = "tool-info";
+        var label = document.createElement("label");
+        label.style.display = "flex";
+        label.style.alignItems = "center";
+        label.style.gap = "0.5rem";
+        var checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = source.enabled;
+        checkbox.addEventListener("change", function () {
+          bundleSources[index].enabled = checkbox.checked;
+          renderBundleInventory();
+        });
+        label.appendChild(checkbox);
+        var name = document.createElement("span");
+        name.className = "tool-name";
+        name.textContent = source.contractName;
+        label.appendChild(name);
+        var badge = document.createElement("span");
+        badge.className = "badge " + (source.status === "active" ? "enabled" : source.status === "draft" ? "warn" : "disabled");
+        badge.textContent = source.status;
+        label.appendChild(badge);
+        info.appendChild(label);
+        var meta = document.createElement("div");
+        meta.className = "hint";
+        meta.style.margin = "0.25rem 0 0 0";
+        meta.textContent = (source.tools.length || 0) + " operation(s) · revision " + String(source.revisionId || "none").slice(0, 16);
+        info.appendChild(meta);
+        row.appendChild(info);
+        var actions = document.createElement("div");
+        actions.className = "tool-actions";
+        var remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "secondary";
+        remove.textContent = "Remove source";
+        remove.addEventListener("click", function () {
+          bundleSources.splice(index, 1);
+          renderBundleSources();
+          renderBundleInventory();
+        });
+        actions.appendChild(remove);
+        row.appendChild(actions);
+        bundleSourcesList.appendChild(row);
+      })(i);
+    }
+  }
+
+  function renderBundleInventory() {
+    if (!bundleInventory) return;
+    bundleInventory.textContent = "";
+    var search = (bundleInventorySearch && bundleInventorySearch.value || "").trim().toLowerCase();
+    var entries = [];
+    for (var s = 0; s < bundleSources.length; s += 1) {
+      var source = bundleSources[s];
+      if (!source.enabled) continue;
+      for (var t = 0; t < source.tools.length; t += 1) {
+        entries.push({ source: source, tool: source.tools[t] });
+      }
+    }
+    if (entries.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "hint";
+      empty.textContent = "No operations in the selected sources.";
+      bundleInventory.appendChild(empty);
+      return;
+    }
+    var duplicateCounts = Object.create(null);
+    for (var d = 0; d < entries.length; d += 1) {
+      var key = String(entries[d].tool.method || "").toUpperCase() + " " + String(entries[d].tool.path || "");
+      if (!entries[d].tool.method || !entries[d].tool.path) continue;
+      duplicateCounts[key] = (duplicateCounts[key] || 0) + 1;
+    }
+    entries.sort(function (a, b) {
+      var ac = a.source.contractName; var bc = b.source.contractName;
+      if (ac !== bc) return ac < bc ? -1 : 1;
+      var am = String(a.tool.method || "") + " " + String(a.tool.path || "") + " " + a.tool.name;
+      var bm = String(b.tool.method || "") + " " + String(b.tool.path || "") + " " + b.tool.name;
+      return am < bm ? -1 : am > bm ? 1 : 0;
+    });
+    var shown = 0;
+    for (var i = 0; i < entries.length; i += 1) {
+      (function (item) {
+        var tool = item.tool;
+        var source = item.source;
+        var hay = (source.contractName + " " + String(tool.method || "") + " " + String(tool.path || "") + " " + tool.name + " " + (tool.description || "")).toLowerCase();
+        if (search && hay.indexOf(search) === -1) return;
+        shown += 1;
+        var row = document.createElement("div");
+        row.className = "tool-item";
+        var info = document.createElement("div");
+        info.className = "tool-info";
+        var header = document.createElement("div");
+        header.className = "tool-header-row";
+        if (tool.method || tool.path) {
+          var op = document.createElement("span");
+          op.className = "badge enabled";
+          op.textContent = String(tool.method || "").toUpperCase() + " " + String(tool.path || "");
+          header.appendChild(op);
+        }
+        var name = document.createElement("span");
+        name.className = "tool-name";
+        name.textContent = tool.name;
+        header.appendChild(name);
+        var contractBadge = document.createElement("span");
+        contractBadge.className = "badge";
+        contractBadge.textContent = source.contractName;
+        header.appendChild(contractBadge);
+        var quality = descriptionQuality(tool.description);
+        var qualityBadge = document.createElement("span");
+        qualityBadge.className = "badge " + quality.cls;
+        qualityBadge.textContent = "desc: " + quality.label;
+        header.appendChild(qualityBadge);
+        var dupKey = String(tool.method || "").toUpperCase() + " " + String(tool.path || "");
+        if (tool.method && tool.path && duplicateCounts[dupKey] > 1) {
+          var dupBadge = document.createElement("span");
+          dupBadge.className = "badge warn";
+          dupBadge.textContent = "duplicate in " + duplicateCounts[dupKey] + " sources";
+          header.appendChild(dupBadge);
+        }
+        info.appendChild(header);
+        if (tool.description) {
+          var desc = document.createElement("div");
+          desc.className = "tool-desc";
+          desc.textContent = tool.description;
+          info.appendChild(desc);
+        }
+        row.appendChild(info);
+        var actions = document.createElement("div");
+        actions.className = "tool-actions";
+        var addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "secondary";
+        addBtn.textContent = "Add to bundle";
+        addBtn.addEventListener("click", function () { addToolToBundle(source, tool); });
+        actions.appendChild(addBtn);
+        row.appendChild(actions);
+        bundleInventory.appendChild(row);
+      })(entries[i]);
+    }
+    if (shown === 0) {
+      var none = document.createElement("p");
+      none.className = "hint";
+      none.textContent = "No operations match the current filter.";
+      bundleInventory.appendChild(none);
+    }
+  }
+
+  async function loadBundleSources() {
+    syncBundleTenant();
+    var tenant = activeBundleTenant();
+    if (!tenant) throw new Error("Load contracts and choose a tenant first");
+    var contractsResult = await request("GET", "/api/v1/contracts");
+    if (!contractsResult.ok) throw new Error("Failed to load contracts: HTTP " + contractsResult.status);
+    var allContracts = (contractsResult.payload && contractsResult.payload.contracts) || [];
+    var tenantContracts = allContracts.filter(function (c) { return c.tenantId === tenant; });
+    var nextSources = [];
+    for (var i = 0; i < tenantContracts.length; i += 1) {
+      var contract = tenantContracts[i];
+      var toolsRes = await request("GET", "/api/v1/tenants/" + encodeURIComponent(tenant) + "/contracts/" + encodeURIComponent(contract.contractName) + "/tools");
+      var tools = (toolsRes.ok && toolsRes.payload && toolsRes.payload.tools) || [];
+      var previous = bundleSources.filter(function (src) { return src.contractName === contract.contractName; })[0];
+      nextSources.push({
+        tenantId: tenant,
+        contractName: contract.contractName,
+        baseUrl: contract.baseUrl,
+        allowedHosts: contract.allowedHosts || [],
+        revisionId: (toolsRes.ok && toolsRes.payload && toolsRes.payload.revisionId) || "",
+        tools: tools,
+        status: tools.length > 0 ? ((toolsRes.ok && toolsRes.payload && toolsRes.payload.revisionId) ? "active" : "uninitialized") : "uninitialized",
+        enabled: previous ? previous.enabled : true
+      });
+    }
+    bundleSources = nextSources;
+    renderBundleSources();
+    renderBundleInventory();
+    if (bundleSourcesList && bundleSources.length === 0) {
+      setBundleStatus("No contracts bound for tenant " + tenant, "error");
+    } else {
+      setBundleStatus("Loaded " + bundleSources.length + " source contract(s)", "ok");
+    }
+  }
+
+  function syncBundleSourceSelect() {
+    if (!bundleSourceSelect) return;
+    bundleSourceSelect.textContent = "";
+    if (contracts.length === 0) {
+      var empty = document.createElement("option");
+      empty.value = ""; empty.textContent = "Load contracts first";
+      bundleSourceSelect.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < contracts.length; i += 1) {
+      var opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = contracts[i].tenantId + " / " + contracts[i].contractName;
+      bundleSourceSelect.appendChild(opt);
+    }
+  }
+
+  function showProposalModal(title, payload) {
+    var modal = document.getElementById("proposal-diff-modal");
+    var modalTitle = document.getElementById("proposal-modal-title");
+    var modalContent = document.getElementById("proposal-modal-content");
+    if (modalTitle) modalTitle.textContent = title;
+    if (modalContent) modalContent.textContent = JSON.stringify(payload, null, 2);
+    if (modal) modal.classList.remove("hidden");
+  }
+
+  async function loadBundles() {
+    syncBundleTenant();
+    var result = await request("GET", tenantScopedPath("/bundles"));
+    if (!result.ok) {
+      show("Bundles", result);
+      setBundleStatus("Failed to load bundles: HTTP " + result.status, "error");
+      return;
+    }
+    var bundles = (result.payload && result.payload.bundles) || [];
+    bundleListEl.textContent = "";
+    if (bundles.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "hint"; empty.textContent = "No bundles for this tenant.";
+      bundleListEl.appendChild(empty);
+      setBundleStatus("No bundles", "ok");
+      return;
+    }
+    for (var i = 0; i < bundles.length; i += 1) {
+      var summary = bundles[i];
+      var detailRes = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(summary.id)));
+      var bundle = detailRes.ok ? detailRes.payload : summary;
+      (function (bundle) {
+        var item = document.createElement("div");
+        item.className = "tool-item";
+        item.style.flexDirection = "column";
+        item.style.alignItems = "stretch";
+        var info = document.createElement("div"); info.className = "tool-info";
+        var header = document.createElement("div"); header.className = "tool-header-row";
+        var name = document.createElement("span"); name.className = "tool-name"; name.textContent = bundle.id; header.appendChild(name);
+        var badge = document.createElement("span"); badge.className = "badge " + (bundle.status === "active" ? "enabled" : bundle.status === "proposal" ? "warn" : "disabled"); badge.textContent = bundle.status; header.appendChild(badge);
+        if (bundle.activeRevisionId) {
+          var revBadge = document.createElement("span"); revBadge.className = "badge"; revBadge.textContent = "active rev " + String(bundle.activeRevisionId).slice(0, 14); header.appendChild(revBadge);
+        }
+        info.appendChild(header);
+        var desc = document.createElement("div"); desc.className = "tool-desc";
+        desc.textContent = (bundle.toolCount || 0) + " tool(s) · scopes: " + ((bundle.requiredScopes || []).join(", ") || "none") + " · hosts: " + ((bundle.destination && bundle.destination.allowedHosts) || []).join(", ");
+        info.appendChild(desc);
+        var names = document.createElement("div"); names.className = "hint"; names.style.margin = "0";
+        names.textContent = "tools: " + ((bundle.tools || []).map(function (t) { return t.name; }).join(", ") || "(none)");
+        info.appendChild(names);
+        item.appendChild(info);
+
+        var exportLine = document.createElement("div");
+        exportLine.className = "hint";
+        exportLine.style.margin = "0.5rem 0";
+        exportLine.textContent = "Eject: npx chainmcp eject --bundle " + bundle.id + " --tenant " + bundle.tenantId + (bundle.activeRevisionId ? " --revision " + bundle.activeRevisionId : "");
+        item.appendChild(exportLine);
+
+        var revisions = bundle.revisions || [];
+        var revisionSelect = document.createElement("select");
+        for (var r = 0; r < revisions.length; r += 1) {
+          var opt = document.createElement("option");
+          opt.value = revisions[r].revisionId;
+          opt.textContent = revisions[r].revisionId + " · " + revisions[r].status + " · " + revisions[r].toolCount + " tool(s)";
+          if (revisions[r].revisionId === bundle.activeRevisionId) opt.selected = true;
+          revisionSelect.appendChild(opt);
+        }
+        item.appendChild(revisionSelect);
+
+        var actions = document.createElement("div"); actions.className = "tool-actions"; actions.style.marginTop = "0.5rem";
+        function addAction(label, handler) {
+          var btn = document.createElement("button"); btn.type = "button"; btn.className = "secondary"; btn.textContent = label;
+          btn.addEventListener("click", action(handler));
+          actions.appendChild(btn);
+        }
+        addAction("Activate revision", async function () {
+          var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/activate"), { revisionId: revisionSelect.value });
+          show("Bundle activate", res);
+          setBundleStatus("Activate " + bundle.id + ": HTTP " + res.status, res.ok ? "ok" : "error");
+          if (res.ok) await loadBundles();
+        });
+        addAction("Rollback", async function () {
+          var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/rollback"), { revisionId: revisionSelect.value });
+          show("Bundle rollback", res);
+          setBundleStatus("Rollback " + bundle.id + ": HTTP " + res.status, res.ok ? "ok" : "error");
+          if (res.ok) await loadBundles();
+        });
+        addAction("Disable", async function () {
+          var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/disable"), {});
+          show("Bundle disable", res);
+          setBundleStatus("Disable " + bundle.id + ": HTTP " + res.status, res.ok ? "ok" : "error");
+          if (res.ok) await loadBundles();
+        });
+        addAction("Load snippets", async function () {
+          var res = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/snippets?transport=sse"));
+          show("Bundle snippets", res);
+          if (res.ok) {
+            showProposalModal("Bundle snippets: " + bundle.id, res.payload);
+            setBundleStatus("Loaded snippets for bundle " + bundle.id, "ok");
+          } else {
+            setBundleStatus("Snippets failed: HTTP " + res.status, "error");
+          }
+        });
+        item.appendChild(actions);
+
+        var pending = bundle.proposals || [];
+        if (pending.length > 0) {
+          var propHeading = document.createElement("div");
+          propHeading.style.marginTop = "0.75rem";
+          propHeading.style.fontWeight = "600";
+          propHeading.textContent = "Pending proposals (" + pending.length + ")";
+          item.appendChild(propHeading);
+          for (var p = 0; p < pending.length; p += 1) {
+            (function (proposal) {
+              var pRow = document.createElement("div");
+              pRow.style.marginTop = "0.35rem";
+              pRow.style.padding = "0.5rem";
+              pRow.style.border = "1px solid var(--border)";
+              pRow.style.borderRadius = "6px";
+              var pTitle = document.createElement("div");
+              pTitle.style.fontWeight = "600";
+              pTitle.textContent = "Proposal " + proposal.revisionId + " · by " + (proposal.proposedBy || "agent");
+              pRow.appendChild(pTitle);
+              var pMeta = document.createElement("div");
+              pMeta.className = "hint";
+              pMeta.style.margin = "0.2rem 0";
+              pMeta.textContent = (proposal.toolCount || 0) + " tool(s)" + (proposal.estimatedTokenSavings ? " · ~" + proposal.estimatedTokenSavings + " tokens/call saved" : "") + (proposal.proposalReason ? " · " + proposal.proposalReason : "");
+              pRow.appendChild(pMeta);
+              var pActions = document.createElement("div");
+              pActions.className = "tool-actions";
+              function pAction(label, handler) {
+                var btn = document.createElement("button"); btn.type = "button"; btn.className = "secondary"; btn.textContent = label;
+                btn.addEventListener("click", action(handler));
+                pActions.appendChild(btn);
+              }
+              pAction("Review diff", async function () {
+                var diffRes = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/proposals/" + encodeURIComponent(proposal.revisionId)));
+                if (!diffRes.ok) { alert("Failed to load diff: HTTP " + diffRes.status); return; }
+                showProposalModal("Bundle Proposal Review: " + proposal.revisionId, diffRes.payload);
+              });
+              pAction("Approve & publish", async function () {
+                if (!window.confirm("Approve bundle proposal " + proposal.revisionId + " and activate it?")) return;
+                var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/proposals/" + encodeURIComponent(proposal.revisionId) + "/approve"), {});
+                show("Bundle proposal approve", res);
+                setBundleStatus("Proposal " + proposal.revisionId + " approved: HTTP " + res.status, res.ok ? "ok" : "error");
+                if (res.ok) await loadBundles();
+              });
+              pAction("Reject", async function () {
+                var reason = window.prompt("Optional rejection reason for " + proposal.revisionId + ":");
+                if (reason === null) return;
+                var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/proposals/" + encodeURIComponent(proposal.revisionId) + "/reject"), { reason: reason || "Rejected by operator in Web Studio" });
+                show("Bundle proposal reject", res);
+                setBundleStatus("Proposal " + proposal.revisionId + " rejected: HTTP " + res.status, res.ok ? "ok" : "error");
+                if (res.ok) await loadBundles();
+              });
+              pRow.appendChild(pActions);
+              item.appendChild(pRow);
+            })(pending[p]);
+          }
+        }
+        bundleListEl.appendChild(item);
+      })(bundle);
+    }
+    setBundleStatus("Loaded " + bundles.length + " bundle(s)", "ok");
+  }
+
+  async function publishBundle() {
+    syncBundleTenant();
+    var id = (bundleIdInput && bundleIdInput.value || "").trim();
+    if (!id) throw new Error("Bundle id is required");
+    if (bundleSelection.length === 0) throw new Error("Select at least one tool for the bundle");
+    var maxTools = parseInt(bundleMaxToolsInput && bundleMaxToolsInput.value, 10) || 40;
+    var tools = bundleToolRefs();
+    var mode = bundleModeSelect ? bundleModeSelect.value : "direct";
+    if (mode === "proposal") {
+      var proposalBody = { id: id, tools: tools, maxTools: maxTools };
+      if (bundleProposedByInput && bundleProposedByInput.value.trim()) proposalBody.proposedBy = bundleProposedByInput.value.trim();
+      if (bundleProposalReasonInput && bundleProposalReasonInput.value.trim()) proposalBody.proposalReason = bundleProposalReasonInput.value.trim();
+      var proposalRes = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(id) + "/proposals"), proposalBody);
+      show("Bundle proposal", proposalRes);
+      if (!proposalRes.ok) {
+        setBundleStatus("Proposal failed: HTTP " + proposalRes.status + (proposalRes.payload && proposalRes.payload.error ? " · " + proposalRes.payload.error.code : ""), "error");
+        return;
+      }
+      setBundleStatus("Submitted proposal " + proposalRes.payload.proposal.revisionId + " for approval", "ok");
+      await loadBundles();
+      return;
+    }
+    var body = { id: id, tools: tools, maxTools: maxTools, autoActivate: true };
+    var result = await request("POST", tenantScopedPath("/bundles"), body);
+    show("Bundle publish", result);
+    if (!result.ok) {
+      setBundleStatus("Publish failed: HTTP " + result.status + (result.payload && result.payload.error ? " · " + result.payload.error.code : ""), "error");
+      return;
+    }
+    var payload = result.payload || {};
+    setBundleStatus("Published bundle " + id + " (" + tools.length + " tool(s)) · revision " + (payload.latestRevisionId || payload.activeRevisionId || "") + " · hosts " + (((payload.destination && payload.destination.allowedHosts) || []).join(", ")), "ok");
+    await loadBundles();
+  }
+
+  async function ingestSpec() {
+    syncBundleTenant();
+    var contract = (bundleSpecContractInput && bundleSpecContractInput.value || "").trim();
+    if (!contract) throw new Error("Spec intake requires a bound contract name");
+    var specUrl = (bundleSpecUrlInput && bundleSpecUrlInput.value || "").trim();
+    var content = (bundleSpecContent && bundleSpecContent.value || "").trim();
+    var file = bundleSpecFileInput && bundleSpecFileInput.files && bundleSpecFileInput.files[0];
+    if (file) {
+      var form = new FormData();
+      form.append("contract", contract);
+      if (bundleSpecUrlInput && bundleSpecUrlInput.value.trim()) form.append("url", specUrl);
+      form.append("file", file);
+      var uploadRes = await request("POST", tenantScopedPath("/specs"), form);
+      show("Spec intake", uploadRes);
+      if (!uploadRes.ok) {
+        setBundleStatus("Spec intake failed: HTTP " + uploadRes.status + (uploadRes.payload && uploadRes.payload.error ? " · " + uploadRes.payload.error.code : ""), "error");
+        return;
+      }
+      setBundleStatus("Spec file ingested for " + contract + " (" + ((uploadRes.payload && uploadRes.payload.toolCount) || 0) + " tools)", "ok");
+      await loadContracts();
+      await loadBundleSources();
+      return;
+    }
+    if (!specUrl && !content) throw new Error("Provide spec URL, pasted content, or a file");
+    if (specUrl && content) throw new Error("Provide either spec URL or content, not both");
+    var body = { contract: contract };
+    if (specUrl) body.url = specUrl; else body.content = content;
+    var result = await request("POST", tenantScopedPath("/specs"), body);
+    show("Spec intake", result);
+    if (!result.ok) {
+      setBundleStatus("Spec intake failed: HTTP " + result.status + (result.payload && result.payload.error ? " · " + result.payload.error.code : ""), "error");
+      return;
+    }
+    setBundleStatus("Spec ingested for " + contract + " (" + ((result.payload && result.payload.toolCount) || 0) + " tools)", "ok");
+    await loadContracts();
+    await loadBundleSources();
   }
 
   async function loadContracts() {
@@ -1361,7 +2275,11 @@ export const ADMIN_APP_JS = `(function () {
     };
   }
 
-  document.getElementById("load").addEventListener("click", action(loadContracts));
+  document.getElementById("load").addEventListener("click", action(async function () {
+    await loadContracts();
+    syncBundleSourceSelect();
+    syncBundleTenant();
+  }));
   document.getElementById("revisions").addEventListener("click", action(loadRevisions));
   document.getElementById("load-tools").addEventListener("click", action(loadTools));
   if (pgToolSelect) {
@@ -2066,6 +2984,50 @@ export const ADMIN_APP_JS = `(function () {
   if (loadProposalsBtn) {
     loadProposalsBtn.addEventListener("click", action(loadProposals));
   }
+
+  if (bundleLoadSourcesBtn) bundleLoadSourcesBtn.addEventListener("click", action(loadBundleSources));
+  if (bundleLoadListBtn) bundleLoadListBtn.addEventListener("click", action(loadBundles));
+  if (bundlePublishBtn) bundlePublishBtn.addEventListener("click", action(publishBundle));
+  if (bundleSpecIntakeBtn) bundleSpecIntakeBtn.addEventListener("click", action(ingestSpec));
+  if (bundleMaxToolsInput) bundleMaxToolsInput.addEventListener("input", refreshBundlePreview);
+  if (bundleInventorySearch) bundleInventorySearch.addEventListener("input", renderBundleInventory);
+  if (bundleSpecFileInput) {
+    bundleSpecFileInput.addEventListener("change", function () {
+      var file = bundleSpecFileInput.files && bundleSpecFileInput.files[0];
+      if (!file) return;
+      if (bundleSpecContent) {
+        var reader = new FileReader();
+        reader.onload = function () {
+          if (bundleSpecContent && !bundleSpecFileInput.files.length) bundleSpecContent.value = String(reader.result || "");
+        };
+        reader.readAsText(file);
+      }
+      if (!bundleSpecContractInput || !bundleSpecContractInput.value.trim()) {
+        var base = file.name.replace(/\\.(ya?ml|json)$/i, "");
+        if (bundleSpecContractInput && /^[A-Za-z0-9_-]{1,64}$/.test(base)) bundleSpecContractInput.value = base;
+      }
+    });
+  }
+  if (bundleSpecContent) {
+    bundleSpecContent.addEventListener("dragover", function (event) { event.preventDefault(); });
+    bundleSpecContent.addEventListener("drop", function (event) {
+      event.preventDefault();
+      var file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+      if (!file) return;
+      if (bundleSpecFileInput) {
+        try {
+          var dt = new DataTransfer();
+          dt.items.add(file);
+          bundleSpecFileInput.files = dt.files;
+        } catch (ignored) {}
+      }
+      var reader = new FileReader();
+      reader.onload = function () { bundleSpecContent.value = String(reader.result || ""); };
+      reader.readAsText(file);
+    });
+  }
+
+  renderBundleComposer();
 
   async function checkStudioStatus() {
     try {

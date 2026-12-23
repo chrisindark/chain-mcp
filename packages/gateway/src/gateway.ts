@@ -176,10 +176,16 @@ export class DynamicGateway implements ToolRuntime {
         // Record each operation's HTTP method so bundle resolution can reject a
         // cache override on a mutation without recompiling the source.
         const operationMethods: Record<string, string> = {};
+        const operationPaths: Record<string, string> = {};
         for (const compiled of compileResult.tools) {
           operationMethods[compiled.name] = compiled.method;
+          operationPaths[compiled.name] = compiled.path;
         }
-        revisionMetadata = { ...(options.metadata ?? {}), operationMethods };
+        revisionMetadata = {
+          ...(options.metadata ?? {}),
+          operationMethods,
+          operationPaths,
+        };
 
         // Build tools using UpstreamExecutor bound to this contract's network and auth policy
         const executor = createUpstreamExecutor({
@@ -350,7 +356,10 @@ export class DynamicGateway implements ToolRuntime {
           ? { authConfig: { requiredScopes: resolved.requiredScopes } }
           : {}),
         ...(resolved.limits !== undefined ? { limits: resolved.limits } : {}),
-        metadata: { bundle: resolved.definition },
+        metadata: {
+          ...(options.metadata ?? {}),
+          bundle: resolved.definition,
+        },
         ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       });
 
@@ -615,6 +624,35 @@ export class DynamicGateway implements ToolRuntime {
       }
 
       return candidate;
+    });
+  }
+
+  /**
+   * Rejects a pending candidate revision without activating it.
+   */
+  async rejectRevision(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+  ): Promise<ContractRevision> {
+    return this.mutex.runExclusive(async () => {
+      const rejected = this.registry.rejectRevision(
+        tenantId,
+        contractName,
+        revisionId,
+      );
+      await this.persistRevision(rejected, true);
+
+      await this.emitAudit({
+        type: "contract_revision_rejected",
+        timestamp: this.now(),
+        tenantId,
+        contractName,
+        revisionId: rejected.revisionId,
+        toolCount: rejected.tools.length,
+      });
+
+      return rejected;
     });
   }
 

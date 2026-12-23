@@ -56,6 +56,8 @@ export async function exportCommand(
     const ejectResult = await ejectCommand({
       config: options.config,
       contract: options.contract,
+      ...(options.bundle !== undefined ? { bundle: options.bundle } : {}),
+      ...(options.revision !== undefined ? { revision: options.revision } : {}),
       tenant: options.tenant,
       storagePath: options.storagePath,
       output: options.output,

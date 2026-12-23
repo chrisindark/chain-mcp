@@ -243,9 +243,18 @@ The bundle core is implemented in `@chainmcp/gateway` and `@chainmcp/admin`:
   the binding's destination policy host, scheme, and port. The gateway
   `publishContract` now accepts `strict` so permissive draft revisions compile
   with the same mode intake validated.
-- Not yet implemented from this ADR: the bundle proposal/draft lifecycle
-  beyond `autoActivate: false`, Studio panels, bundle-scoped snippets/eject, and
-  meta-MCP/CLI adapters. See P1-10 in `PRIORITIES.md`.
+- The remaining surfaces are implemented in the P1-10 completion:
+  `bundle:<id>` candidates carry `metadata.proposal` for HITL proposals with
+  diff/savings, approve, and reject (`rejected` is a terminal revision status);
+  the Studio **Bundles** panel covers spec intake (paste/URL/file), sources,
+  cross-source operation inventory with duplicate detection, composer with
+  rename/prefix/projection/cache, exact declaration preview and token cost,
+  direct or proposal publish, revisions/rollback/disable, proposal review, and
+  bundle snippets; `GET .../bundles/{id}/snippets` and
+  `chainmcp eject --bundle <id>` are bundle-scoped exports; and the meta-MCP
+  server exposes `chainmcp_list_bundles`, `chainmcp_get_bundle`,
+  `chainmcp_publish_bundle`, and `chainmcp_manage_bundle`. See P1-10 in
+  `PRIORITIES.md`.
 
 ## Follow-up actions
 

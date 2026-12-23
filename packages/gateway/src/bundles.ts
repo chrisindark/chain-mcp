@@ -148,6 +148,10 @@ export function resolveBundleSelection(
       ...(reference.description !== undefined
         ? { description: reference.description }
         : {}),
+      ...(reference.projection !== undefined
+        ? { projection: reference.projection }
+        : {}),
+      ...(reference.cache !== undefined ? { cache: reference.cache } : {}),
     });
   }
 
@@ -189,6 +193,8 @@ export function resolveBundleSelection(
           name: tool.name,
           prefix: tool.prefix ?? null,
           description: tool.description ?? null,
+          projection: tool.projection ?? null,
+          cache: tool.cache ?? null,
         })),
         destination: {
           baseUrl: destinationPolicy.baseUrl,

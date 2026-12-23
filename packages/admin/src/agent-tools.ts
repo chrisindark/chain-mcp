@@ -74,6 +74,75 @@ function resolveBinding(
   return matching[0]!;
 }
 
+function allowedMetaTenants(
+  admin: DeclarativeAdmin,
+  options: MetaMcpToolsOptions,
+): string[] {
+  if (options.tenants && options.tenants !== "*") {
+    return [...options.tenants];
+  }
+  return [...new Set([...admin.bindings.values()].map((b) => b.tenantId))];
+}
+
+function resolveBundleTenant(
+  admin: DeclarativeAdmin,
+  tenantId: string | undefined,
+  options: MetaMcpToolsOptions,
+  contractNames: readonly string[] = [],
+): string {
+  const allowed = allowedMetaTenants(admin, options);
+  if (tenantId !== undefined) {
+    if (allowed.length > 0 && !allowed.includes(tenantId)) {
+      throw new RuntimeError(
+        "AUTH_FORBIDDEN",
+        `Access to tenant '${tenantId}' is forbidden`,
+      );
+    }
+    return tenantId;
+  }
+  if (options.tenants && options.tenants !== "*") {
+    if (options.tenants.length === 1) return options.tenants[0]!;
+    throw new RuntimeError(
+      "TENANT_REQUIRED",
+      "Multiple tenants are configured; specify 'tenantId'",
+    );
+  }
+  const tenants = new Set<string>();
+  for (const name of contractNames) {
+    for (const binding of admin.bindings.values()) {
+      if (binding.contractName === name && allowed.includes(binding.tenantId)) {
+        tenants.add(binding.tenantId);
+      }
+    }
+    for (const contract of admin.gateway.getRegistry().listContracts()) {
+      if (
+        contract.contractName === name &&
+        allowed.includes(contract.tenantId)
+      ) {
+        tenants.add(contract.tenantId);
+      }
+    }
+  }
+  if (tenants.size === 1) return [...tenants][0]!;
+  if (
+    tenants.size === 0 &&
+    contractNames.length === 0 &&
+    allowed.length === 1
+  ) {
+    return allowed[0]!;
+  }
+  if (tenants.size > 1) {
+    throw new RuntimeError(
+      "TENANT_REQUIRED",
+      `Multiple tenants match these bundle sources (${[...tenants].join(", ")}); specify 'tenantId'`,
+    );
+  }
+  throw new RuntimeError(
+    "TENANT_REQUIRED",
+    "Unable to resolve a tenant for this bundle; specify 'tenantId'",
+  );
+}
+
 async function getActiveDescriptors(
   admin: DeclarativeAdmin,
   binding: DeclarativeAdminContractBinding,
@@ -1692,10 +1761,388 @@ export function createMetaMcpTools(
         );
       }
 
+      const bundleProposals: unknown[] = [];
+      for (const tenant of allowedMetaTenants(admin, options)) {
+        if (input.tenantId !== undefined && tenant !== input.tenantId) continue;
+        bundleProposals.push(...admin.listBundleProposals(tenant));
+      }
+
       return {
         ok: true,
         proposals,
         count: proposals.length,
+        bundleProposals,
+        bundleProposalCount: bundleProposals.length,
+      };
+    },
+  };
+
+  // 15. chainmcp_list_bundles
+  const listBundlesTool: ToolDefinition = {
+    name: "chainmcp_list_bundles",
+    description:
+      "List curated multi-contract bundles visible to this meta-MCP caller, including lifecycle status, tool counts, and policy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: {
+          type: "string",
+          description: "Optional tenant ID filter.",
+        },
+      },
+      additionalProperties: false,
+    },
+    operation: {},
+    async execute(inputRaw: unknown) {
+      const input = (inputRaw as { tenantId?: string }) ?? {};
+      const tenants =
+        input.tenantId !== undefined
+          ? [resolveBundleTenant(admin, input.tenantId, options)]
+          : allowedMetaTenants(admin, options);
+      const bundles = tenants.flatMap((tenant) => admin.listBundles(tenant));
+      return { bundles, count: bundles.length };
+    },
+  };
+
+  // 16. chainmcp_get_bundle
+  const getBundleTool: ToolDefinition = {
+    name: "chainmcp_get_bundle",
+    description:
+      "Inspect one curated bundle, its resolved tool list, destination/scopes, revision history, and pending HITL proposals.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bundleId: { type: "string", description: "Bundle id." },
+        tenantId: {
+          type: "string",
+          description: "Optional tenant ID.",
+        },
+      },
+      required: ["bundleId"],
+      additionalProperties: false,
+    },
+    operation: {},
+    async execute(inputRaw: unknown) {
+      const input = inputRaw as { bundleId: string; tenantId?: string };
+      if (input.tenantId !== undefined) {
+        const tenant = resolveBundleTenant(admin, input.tenantId, options);
+        const bundle = admin.getBundle(tenant, input.bundleId);
+        if (!bundle) {
+          throw new RuntimeError(
+            "CONTRACT_INVALID",
+            `Bundle '${input.bundleId}' was not found for tenant '${tenant}'`,
+          );
+        }
+        return { tenantId: tenant, bundle };
+      }
+      const matches = allowedMetaTenants(admin, options)
+        .map((tenant) => ({
+          tenantId: tenant,
+          bundle: admin.getBundle(tenant, input.bundleId),
+        }))
+        .filter(
+          (
+            entry,
+          ): entry is {
+            tenantId: string;
+            bundle: NonNullable<ReturnType<DeclarativeAdmin["getBundle"]>>;
+          } => entry.bundle !== undefined,
+        );
+      if (matches.length === 0) {
+        throw new RuntimeError(
+          "CONTRACT_INVALID",
+          `Bundle '${input.bundleId}' was not found`,
+        );
+      }
+      if (matches.length > 1) {
+        throw new RuntimeError(
+          "TENANT_REQUIRED",
+          `Multiple tenants contain bundle '${input.bundleId}' (${matches.map((m) => m.tenantId).join(", ")}); specify 'tenantId'`,
+        );
+      }
+      return { tenantId: matches[0]!.tenantId, bundle: matches[0]!.bundle };
+    },
+  };
+
+  // 17. chainmcp_publish_bundle
+  const publishBundleTool: ToolDefinition = {
+    name: "chainmcp_publish_bundle",
+    description:
+      "Publish a curated bundle across contracts as one bundle:<id> surface, or submit it as a HITL proposal when requireApproval is enabled or asProposal is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Bundle id (1-64 safe chars)." },
+        tools: {
+          type: "array",
+          items: { type: "object" },
+          description:
+            "Bundle tool references: { contract, tool, revisionId?, name?, prefix?, description?, projection?, cache? }.",
+        },
+        maxTools: {
+          type: "integer",
+          minimum: 1,
+          maximum: 10000,
+          description: "Maximum selected tools (default 40).",
+        },
+        tenantId: { type: "string", description: "Optional tenant ID." },
+        asProposal: {
+          type: "boolean",
+          description: "Create a HITL proposal instead of activating directly.",
+        },
+        proposedBy: {
+          type: "string",
+          description:
+            "Optional proposer identity (defaults to meta-MCP caller).",
+        },
+        proposalReason: {
+          type: "string",
+          description: "Optional rationale for a proposal.",
+        },
+      },
+      required: ["id", "tools"],
+      additionalProperties: false,
+    },
+    operation: {},
+    async execute(inputRaw: unknown) {
+      const input = inputRaw as {
+        id: string;
+        tools: unknown[];
+        maxTools?: number;
+        tenantId?: string;
+        asProposal?: boolean;
+        proposedBy?: string;
+        proposalReason?: string;
+      };
+      if (typeof input.id !== "string" || input.id.trim().length === 0) {
+        throw new RuntimeError("INPUT_INVALID", "Bundle 'id' is required");
+      }
+      if (!Array.isArray(input.tools) || input.tools.length === 0) {
+        throw new RuntimeError(
+          "INPUT_INVALID",
+          "Bundle 'tools' must be a non-empty array of tool references",
+        );
+      }
+      const contractNames = input.tools
+        .map((entry) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof (entry as { contract?: unknown }).contract === "string"
+            ? (entry as { contract: string }).contract
+            : undefined,
+        )
+        .filter((name): name is string => name !== undefined);
+      const tenantId = resolveBundleTenant(
+        admin,
+        input.tenantId,
+        options,
+        contractNames,
+      );
+      const tools = input.tools as Parameters<
+        DeclarativeAdmin["publishBundle"]
+      >[1]["tools"];
+      const inputPayload = {
+        id: input.id,
+        tools,
+        ...(input.maxTools !== undefined ? { maxTools: input.maxTools } : {}),
+      };
+      if (options.requireApproval || input.asProposal === true) {
+        const result = await admin.createBundleProposal({
+          tenantId,
+          ...inputPayload,
+          proposedBy: input.proposedBy ?? callerTokenId,
+          ...(input.proposalReason !== undefined
+            ? { proposalReason: input.proposalReason }
+            : {}),
+          tokenId: callerTokenId,
+          route: "mcp/chainmcp_publish_bundle",
+        });
+        return {
+          ok: true,
+          status: "proposal",
+          requiresApproval: true,
+          bundleId: input.id,
+          tenantId,
+          revisionId: result.proposal.revisionId,
+          toolCount: result.proposal.toolCount,
+          estimatedTokenSavings: result.proposal.estimatedTokenSavings,
+          diff: result.diff,
+        };
+      }
+      const bundle = await admin.publishBundle(tenantId, inputPayload, {
+        tokenId: callerTokenId,
+        route: "mcp/chainmcp_publish_bundle",
+      });
+      return {
+        ok: true,
+        status: bundle.status,
+        bundleId: bundle.id,
+        tenantId,
+        revisionId: bundle.latestRevisionId,
+        activeRevisionId: bundle.activeRevisionId,
+        toolCount: bundle.toolCount,
+        destination: bundle.destination,
+        requiredScopes: bundle.requiredScopes,
+      };
+    },
+  };
+
+  // 18. chainmcp_manage_bundle
+  const manageBundleTool: ToolDefinition = {
+    name: "chainmcp_manage_bundle",
+    description:
+      "Manage a curated bundle's lifecycle: activate a revision, roll back, disable, or approve/reject a pending HITL proposal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [
+            "activate",
+            "rollback",
+            "disable",
+            "approve_proposal",
+            "reject_proposal",
+          ],
+          description: "Lifecycle action to perform.",
+        },
+        bundleId: { type: "string", description: "Bundle id." },
+        revisionId: {
+          type: "string",
+          description:
+            "Target revision id (required for activate, rollback, approve_proposal, reject_proposal).",
+        },
+        tenantId: { type: "string", description: "Optional tenant ID." },
+        comment: { type: "string", description: "Optional review comment." },
+        reason: { type: "string", description: "Optional rejection reason." },
+      },
+      required: ["action", "bundleId"],
+      additionalProperties: false,
+    },
+    operation: {},
+    async execute(inputRaw: unknown) {
+      const input = inputRaw as {
+        action:
+          | "activate"
+          | "rollback"
+          | "disable"
+          | "approve_proposal"
+          | "reject_proposal";
+        bundleId: string;
+        revisionId?: string;
+        tenantId?: string;
+        comment?: string;
+        reason?: string;
+      };
+      let tenantId: string;
+      if (input.tenantId !== undefined) {
+        tenantId = resolveBundleTenant(admin, input.tenantId, options);
+      } else {
+        const matches = allowedMetaTenants(admin, options).filter((tenant) =>
+          admin.getBundle(tenant, input.bundleId),
+        );
+        if (matches.length === 1) tenantId = matches[0]!;
+        else if (matches.length > 1) {
+          throw new RuntimeError(
+            "TENANT_REQUIRED",
+            `Multiple tenants contain bundle '${input.bundleId}' (${matches.join(", ")}); specify 'tenantId'`,
+          );
+        } else {
+          throw new RuntimeError(
+            "CONTRACT_INVALID",
+            `Bundle '${input.bundleId}' was not found`,
+          );
+        }
+      }
+      const needsRevision = input.action !== "disable";
+      if (needsRevision && !input.revisionId) {
+        throw new RuntimeError(
+          "INPUT_INVALID",
+          `action '${input.action}' requires 'revisionId'`,
+        );
+      }
+      const contractName = `bundle:${input.bundleId}`;
+      if (input.action === "disable") {
+        const disabled = await admin.gateway.disableContract(
+          tenantId,
+          contractName,
+        );
+        await admin.emitAuditRecord({
+          type: "admin_bundle_disable",
+          timestamp: admin.now(),
+          route: "mcp/chainmcp_manage_bundle",
+          tokenId: callerTokenId,
+          tenantId,
+          contractName,
+          gatewayRevisionId: disabled.revisionId,
+          toolCount: disabled.tools.length,
+        });
+        return {
+          ok: true,
+          action: "disable",
+          bundleId: input.bundleId,
+          tenantId,
+          status: "disabled",
+          bundle: admin.getBundle(tenantId, input.bundleId),
+        };
+      }
+      if (input.action === "approve_proposal") {
+        const approved = await admin.approveBundleProposal({
+          tenantId,
+          bundleId: input.bundleId,
+          revisionId: input.revisionId!,
+          reviewedBy: callerTokenId,
+          ...(input.comment !== undefined ? { comment: input.comment } : {}),
+          tokenId: callerTokenId,
+          route: "mcp/chainmcp_manage_bundle",
+        });
+        return approved;
+      }
+      if (input.action === "reject_proposal") {
+        const rejected = await admin.rejectBundleProposal({
+          tenantId,
+          bundleId: input.bundleId,
+          revisionId: input.revisionId!,
+          reviewedBy: callerTokenId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          tokenId: callerTokenId,
+          route: "mcp/chainmcp_manage_bundle",
+        });
+        return rejected;
+      }
+      const revision =
+        input.action === "activate"
+          ? await admin.gateway.activateRevision(
+              tenantId,
+              contractName,
+              input.revisionId!,
+            )
+          : await admin.gateway.rollbackContract(
+              tenantId,
+              contractName,
+              input.revisionId!,
+            );
+      await admin.emitAuditRecord({
+        type:
+          input.action === "activate"
+            ? "admin_bundle_activate"
+            : "admin_bundle_rollback",
+        timestamp: admin.now(),
+        route: "mcp/chainmcp_manage_bundle",
+        tokenId: callerTokenId,
+        tenantId,
+        contractName,
+        gatewayRevisionId: revision.revisionId,
+        toolCount: revision.tools.length,
+      });
+      return {
+        ok: true,
+        action: input.action,
+        bundleId: input.bundleId,
+        tenantId,
+        status: "active",
+        revisionId: revision.revisionId,
+        bundle: admin.getBundle(tenantId, input.bundleId),
       };
     },
   };
@@ -1715,5 +2162,9 @@ export function createMetaMcpTools(
     getDiagnosticsTool,
     submitProposalTool,
     listProposalsTool,
+    listBundlesTool,
+    getBundleTool,
+    publishBundleTool,
+    manageBundleTool,
   ];
 }

@@ -380,4 +380,52 @@ describe("DynamicGateway.publishBundle", () => {
     });
     expect(second.revisionId).toBe(first.revisionId);
   });
+
+  it("rejects a candidate bundle proposal without activating and persists rejection", async () => {
+    const gateway = new DynamicGateway();
+    await seedTwoContracts(gateway);
+
+    const candidate = await gateway.publishBundle({
+      tenantId: TENANT,
+      id: "agent-core",
+      autoActivate: false,
+      tools: [{ contract: "orders", tool: "listOrders", prefix: "orders" }],
+      metadata: { proposal: { proposedBy: "agent-1", createdAt: 1 } },
+    });
+    expect(candidate.status).toBe("candidate");
+    expect(candidate.metadata).toMatchObject({
+      proposal: { proposedBy: "agent-1", createdAt: 1 },
+    });
+    expect(readBundleDefinition(candidate)?.tools[0]?.name).toBe(
+      "orders__listOrders",
+    );
+    expect(gateway.listTools(context).map((t) => t.name)).not.toContain(
+      "orders__listOrders",
+    );
+
+    const rejected = await gateway.rejectRevision(
+      TENANT,
+      "bundle:agent-core",
+      candidate.revisionId,
+    );
+    expect(rejected.status).toBe("rejected");
+    expect(
+      gateway.getRegistry().getRevision(candidate.revisionId)?.status,
+    ).toBe("rejected");
+
+    await expect(
+      gateway.activateRevision(
+        TENANT,
+        "bundle:agent-core",
+        candidate.revisionId,
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_REVISION_STATE" });
+    await expect(
+      gateway.rollbackContract(
+        TENANT,
+        "bundle:agent-core",
+        candidate.revisionId,
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_REVISION_STATE" });
+  });
 });

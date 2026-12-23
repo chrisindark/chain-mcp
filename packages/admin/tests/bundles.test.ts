@@ -298,3 +298,299 @@ describe("admin bundle routes", () => {
     }
   });
 });
+
+describe("admin bundle preview, proposals, snippets, and Studio workflow", () => {
+  it("previews exact bundle declarations and token cost without writing", async () => {
+    const { admin, gateway } = makeAdmin();
+    await seedSources(gateway);
+
+    const preview = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/preview`, "POST", {
+        body: {
+          id: "agent-core",
+          tools: [
+            { contract: "orders", tool: "listOrders", prefix: "orders" },
+            { contract: "billing", tool: "listInvoices", prefix: "billing" },
+          ],
+        },
+      }),
+    );
+    expect(preview.status).toBe(200);
+    const body = (await preview.json()) as {
+      ok: boolean;
+      toolCount: number;
+      tools: Array<{
+        name: string;
+        sourceContract: string;
+        sourceTool: string;
+        inputSchema: unknown;
+      }>;
+      destination: { allowedHosts: string[] };
+      requiredScopes: string[];
+      estimatedDeclarationTokens: number;
+      tokenizerId: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.toolCount).toBe(2);
+    expect(body.tools.map((tool) => tool.name)).toEqual([
+      "orders__listOrders",
+      "billing__listInvoices",
+    ]);
+    expect(body.tools[0]).toMatchObject({
+      sourceContract: "orders",
+      sourceTool: "listOrders",
+      inputSchema: { type: "object" },
+    });
+    expect(body.destination.allowedHosts).toEqual(["api.shared.example"]);
+    expect(body.requiredScopes).toEqual(["billing:read", "orders:read"]);
+    expect(body.estimatedDeclarationTokens).toBeGreaterThan(0);
+    expect(body.tokenizerId).toBeTruthy();
+
+    const list = await admin.handle(adminRequest(BUNDLES_PATH));
+    expect(await list.json()).toMatchObject({ bundles: [], count: 0 });
+  });
+
+  it("supports HITL bundle proposals with diff, approval, and rejection", async () => {
+    const { admin, gateway, audit } = makeAdmin();
+    await seedSources(gateway);
+
+    const published = await admin.handle(
+      adminRequest(BUNDLES_PATH, "POST", {
+        body: {
+          id: "agent-core",
+          tools: [{ contract: "orders", tool: "listOrders", prefix: "orders" }],
+        },
+      }),
+    );
+    expect(published.status).toBe(201);
+
+    const proposalResponse = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/proposals`, "POST", {
+        body: {
+          proposedBy: "agent-1",
+          proposalReason: "Add invoices",
+          tools: [
+            { contract: "orders", tool: "listOrders", prefix: "orders" },
+            { contract: "billing", tool: "listInvoices", prefix: "billing" },
+          ],
+        },
+      }),
+    );
+    expect(proposalResponse.status).toBe(201);
+    const created = (await proposalResponse.json()) as {
+      proposal: {
+        revisionId: string;
+        status: string;
+        proposedBy: string;
+        proposalReason: string;
+        toolCount: number;
+      };
+      diff: {
+        changedToolsCount: number;
+        toolDiffs: Array<{ toolName: string; changeType: string }>;
+      };
+    };
+    expect(created.proposal).toMatchObject({
+      status: "candidate",
+      proposedBy: "agent-1",
+      proposalReason: "Add invoices",
+      toolCount: 2,
+    });
+    expect(created.diff.changedToolsCount).toBe(1);
+    expect(created.diff.toolDiffs).toContainEqual(
+      expect.objectContaining({
+        toolName: "billing__listInvoices",
+        changeType: "added",
+      }),
+    );
+
+    const detailPending = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core`),
+    );
+    const pendingBody = (await detailPending.json()) as {
+      status: string;
+      toolCount: number;
+      proposals: Array<{ revisionId: string }>;
+    };
+    expect(pendingBody.status).toBe("active");
+    expect(pendingBody.toolCount).toBe(1);
+    expect(pendingBody.proposals).toHaveLength(1);
+
+    const toolsBefore = gateway
+      .listTools({
+        requestId: "r",
+        tenantId: TENANT,
+        principal: { id: "p", scopes: [] },
+      })
+      .filter((tool) => tool.name === "billing__listInvoices");
+    expect(toolsBefore).toHaveLength(0);
+
+    const pendingList = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/proposals`),
+    );
+    const pendingListBody = (await pendingList.json()) as {
+      proposals: Array<{ revisionId: string }>;
+      count: number;
+    };
+    expect(pendingListBody.count).toBe(1);
+    expect(pendingListBody.proposals[0]?.revisionId).toBe(
+      created.proposal.revisionId,
+    );
+
+    const globalProposals = await admin.handle(
+      adminRequest("/api/v1/proposals"),
+    );
+    const globalBody = (await globalProposals.json()) as {
+      bundleProposals: Array<{ revisionId: string }>;
+      bundleProposalCount: number;
+    };
+    expect(globalBody.bundleProposalCount).toBe(1);
+    expect(globalBody.bundleProposals[0]?.revisionId).toBe(
+      created.proposal.revisionId,
+    );
+
+    const diffResponse = await admin.handle(
+      adminRequest(
+        `${BUNDLES_PATH}/agent-core/proposals/${created.proposal.revisionId}`,
+      ),
+    );
+    expect(diffResponse.status).toBe(200);
+    expect(await diffResponse.json()).toMatchObject({
+      proposal: { revisionId: created.proposal.revisionId },
+      diff: { proposalRevisionId: created.proposal.revisionId },
+    });
+
+    const approved = await admin.handle(
+      adminRequest(
+        `${BUNDLES_PATH}/agent-core/proposals/${created.proposal.revisionId}/approve`,
+        "POST",
+        { body: { comment: "looks good" } },
+      ),
+    );
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({
+      ok: true,
+      revisionId: created.proposal.revisionId,
+      status: "active",
+    });
+
+    const toolsAfter = gateway
+      .listTools({
+        requestId: "r",
+        tenantId: TENANT,
+        principal: { id: "p", scopes: [] },
+      })
+      .filter((tool) => tool.name === "billing__listInvoices");
+    expect(toolsAfter).toHaveLength(1);
+
+    const secondProposal = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/proposals`, "POST", {
+        body: {
+          proposedBy: "agent-2",
+          proposalReason: "Only invoices",
+          tools: [
+            { contract: "billing", tool: "listInvoices", prefix: "billing" },
+          ],
+        },
+      }),
+    );
+    expect(secondProposal.status).toBe(201);
+    const secondBody = (await secondProposal.json()) as {
+      proposal: { revisionId: string };
+    };
+    const rejected = await admin.handle(
+      adminRequest(
+        `${BUNDLES_PATH}/agent-core/proposals/${secondBody.proposal.revisionId}/reject`,
+        "POST",
+        { body: { reason: "keep orders" } },
+      ),
+    );
+    expect(rejected.status).toBe(200);
+    expect(await rejected.json()).toMatchObject({
+      ok: true,
+      status: "rejected",
+    });
+
+    const rejectedList = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/proposals`),
+    );
+    expect(await rejectedList.json()).toMatchObject({ count: 0 });
+
+    const reactivateRejected = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/activate`, "POST", {
+        body: { revisionId: secondBody.proposal.revisionId },
+      }),
+    );
+    expect(reactivateRejected.status).toBe(409);
+
+    expect(
+      audit.some((event) => event.type === "admin_bundle_proposal_created"),
+    ).toBe(true);
+    expect(
+      audit.some((event) => event.type === "admin_bundle_proposal_approved"),
+    ).toBe(true);
+    expect(
+      audit.some((event) => event.type === "admin_bundle_proposal_rejected"),
+    ).toBe(true);
+  });
+
+  it("returns bundle-scoped snippets and exposes the Studio bundle workflow controls", async () => {
+    const { admin, gateway } = makeAdmin({
+      configPath: "/workspace/gateway.config.yaml",
+    });
+    await seedSources(gateway);
+    await admin.handle(
+      adminRequest(BUNDLES_PATH, "POST", {
+        body: {
+          id: "agent-core",
+          tools: [{ contract: "orders", tool: "listOrders", prefix: "orders" }],
+        },
+      }),
+    );
+
+    const snippets = await admin.handle(
+      adminRequest(
+        `${BUNDLES_PATH}/agent-core/snippets?transport=sse&sseUrl=http://127.0.0.1:3341/sse`,
+      ),
+    );
+    expect(snippets.status).toBe(200);
+    const snippetBody = (await snippets.json()) as {
+      ok: boolean;
+      bundleId: string;
+      serverName: string;
+      transport: string;
+      snippets: {
+        claudeDesktop: { json: { mcpServers: Record<string, unknown> } };
+      };
+    };
+    expect(snippetBody).toMatchObject({
+      ok: true,
+      bundleId: "agent-core",
+      serverName: "bundle-agent-core",
+      transport: "sse",
+    });
+    expect(snippetBody.snippets.claudeDesktop.json.mcpServers).toHaveProperty(
+      "bundle-agent-core",
+    );
+
+    const missingSnippets = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/missing/snippets`),
+    );
+    expect(missingSnippets.status).toBe(404);
+
+    const html = await admin.handle(adminRequest("/"));
+    expect(html.status).toBe(200);
+    const htmlText = await html.text();
+    expect(htmlText).toContain("bundle-mode");
+    expect(htmlText).toContain("bundle-spec-file");
+    expect(htmlText).toContain("bundle-sources-list");
+    expect(htmlText).toContain("bundle-inventory-search");
+
+    const appJs = await admin.handle(adminRequest("/ui/app.js"));
+    const jsText = await appJs.text();
+    expect(jsText).toContain("loadBundleSources");
+    expect(jsText).toContain("/bundles/preview");
+    expect(jsText).toContain("/snippets");
+    expect(jsText).toContain("/proposals/");
+  });
+});

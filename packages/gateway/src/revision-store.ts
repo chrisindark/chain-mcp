@@ -19,6 +19,7 @@ const REVISION_STATUSES: readonly ContractRevisionStatus[] = [
   "disabled",
   "superseded",
   "rolled_back",
+  "rejected",
 ];
 
 export interface KeyValueRevisionStoreOptions {

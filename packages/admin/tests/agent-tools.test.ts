@@ -107,11 +107,11 @@ interface RollbackResult {
 }
 
 describe("Agent-callable Meta-MCP Tools (createMetaMcpTools)", () => {
-  it("exposes all 14 meta tools with object inputSchema and additionalProperties: false", () => {
+  it("exposes all 18 meta tools with object inputSchema and additionalProperties: false", () => {
     const { admin } = makeAdmin();
     const tools = createMetaMcpTools(admin);
 
-    expect(tools).toHaveLength(14);
+    expect(tools).toHaveLength(18);
     const expectedNames = [
       "chainmcp_list_contracts",
       "chainmcp_inspect_contract",
@@ -127,6 +127,10 @@ describe("Agent-callable Meta-MCP Tools (createMetaMcpTools)", () => {
       "chainmcp_get_diagnostics",
       "chainmcp_submit_proposal",
       "chainmcp_list_proposals",
+      "chainmcp_list_bundles",
+      "chainmcp_get_bundle",
+      "chainmcp_publish_bundle",
+      "chainmcp_manage_bundle",
     ];
 
     for (const expected of expectedNames) {
@@ -962,5 +966,153 @@ paths:
     expect(active?.tools[0]?.name).toBe("get_user");
     const activeRecord = await admin.store.getActive("tenant-a", "users");
     expect(activeRecord?.descriptors[0]?.enabled).not.toBe(false);
+  });
+
+  it("exposes bundle meta tools for publish, proposal, inspect, and lifecycle management", async () => {
+    const { admin, gateway } = makeAdmin();
+    const codeTool = (name: string, description: string) => ({
+      name,
+      description,
+      inputSchema: { type: "object", properties: {} },
+      operation: {},
+      ownerTenantId: "tenant-a",
+      execute: async () => ({ ok: true }),
+    });
+    await gateway.publishContract({
+      tenantId: "tenant-a",
+      contractName: "users",
+      tools: [codeTool("listUsers", "List users")],
+      destinationPolicy: {
+        baseUrl: "https://api.example.com",
+        allowedHosts: ["api.example.com", "shared.example.com"],
+      },
+    });
+    await gateway.publishContract({
+      tenantId: "tenant-a",
+      contractName: "billing",
+      tools: [codeTool("listBills", "List bills")],
+      destinationPolicy: {
+        baseUrl: "https://billing.example.com",
+        allowedHosts: ["billing.example.com", "shared.example.com"],
+      },
+    });
+
+    const directTools = createMetaMcpTools(admin);
+    const listTool = directTools.find(
+      (t) => t.name === "chainmcp_list_bundles",
+    )!;
+    const publishTool = directTools.find(
+      (t) => t.name === "chainmcp_publish_bundle",
+    )!;
+    const getTool = directTools.find((t) => t.name === "chainmcp_get_bundle")!;
+    const manageTool = directTools.find(
+      (t) => t.name === "chainmcp_manage_bundle",
+    )!;
+
+    expect(await listTool.execute({}, dummyContext)).toMatchObject({
+      count: 0,
+    });
+
+    const published = (await publishTool.execute(
+      {
+        id: "support",
+        tools: [
+          { contract: "users", tool: "listUsers", prefix: "users" },
+          { contract: "billing", tool: "listBills", prefix: "billing" },
+        ],
+      },
+      dummyContext,
+    )) as {
+      ok: boolean;
+      status: string;
+      bundleId: string;
+      revisionId: string;
+      toolCount: number;
+      activeRevisionId: string;
+    };
+    expect(published).toMatchObject({
+      ok: true,
+      status: "active",
+      bundleId: "support",
+      toolCount: 2,
+    });
+    expect(published.revisionId).toBeTruthy();
+
+    const inspected = (await getTool.execute(
+      { bundleId: "support" },
+      dummyContext,
+    )) as {
+      tenantId: string;
+      bundle: { id: string; tools: Array<{ name: string }> };
+    };
+    expect(inspected.tenantId).toBe("tenant-a");
+    expect(inspected.bundle.tools.map((t) => t.name)).toEqual([
+      "users__listUsers",
+      "billing__listBills",
+    ]);
+
+    const disabled = await manageTool.execute(
+      { action: "disable", bundleId: "support" },
+      dummyContext,
+    );
+    expect(disabled).toMatchObject({ ok: true, status: "disabled" });
+    const activated = await manageTool.execute(
+      {
+        action: "activate",
+        bundleId: "support",
+        revisionId: published.revisionId,
+      },
+      dummyContext,
+    );
+    expect(activated).toMatchObject({ ok: true, status: "active" });
+
+    const approvalTools = createMetaMcpTools(admin, { requireApproval: true });
+    const approvalPublish = approvalTools.find(
+      (t) => t.name === "chainmcp_publish_bundle",
+    )!;
+    const proposed = (await approvalPublish.execute(
+      {
+        id: "support",
+        proposalReason: "trim to billing",
+        tools: [{ contract: "billing", tool: "listBills", prefix: "billing" }],
+      },
+      dummyContext,
+    )) as {
+      ok: boolean;
+      status: string;
+      requiresApproval: boolean;
+      revisionId: string;
+    };
+    expect(proposed).toMatchObject({
+      ok: true,
+      status: "proposal",
+      requiresApproval: true,
+    });
+
+    const listProposalsTool = approvalTools.find(
+      (t) => t.name === "chainmcp_list_proposals",
+    )!;
+    const listed = (await listProposalsTool.execute(
+      { tenantId: "tenant-a" },
+      dummyContext,
+    )) as {
+      bundleProposals: Array<{ revisionId: string }>;
+      bundleProposalCount: number;
+    };
+    expect(listed.bundleProposalCount).toBe(1);
+    expect(listed.bundleProposals[0]?.revisionId).toBe(proposed.revisionId);
+
+    const approveTool = approvalTools.find(
+      (t) => t.name === "chainmcp_manage_bundle",
+    )!;
+    const approved = await approveTool.execute(
+      {
+        action: "approve_proposal",
+        bundleId: "support",
+        revisionId: proposed.revisionId,
+      },
+      dummyContext,
+    );
+    expect(approved).toMatchObject({ ok: true, status: "active" });
   });
 });

@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 
 import { StorageDescriptorRevisionStore } from "@chainmcp/admin";
 import { COMPILER_VERSION, compileOpenApi } from "@chainmcp/compiler";
+import { KeyValueRevisionStore, readBundleDefinition } from "@chainmcp/gateway";
 import {
   createStorageDriverFromConfig,
   parseGatewayConfig,
@@ -210,8 +211,12 @@ export async function ejectCommand(
     }
   }
 
-  let targetContractName: string;
-  let targetTenantId: string;
+  let targetContractName: string =
+    options.bundle !== undefined
+      ? `bundle:${options.bundle}`
+      : (options.contract ?? "unknown");
+  let targetTenantId: string = options.tenant ?? "";
+  let contractRevisionId: string | undefined;
   let rawDestination: {
     baseUrl?: string | undefined;
     allowedHosts?: readonly string[] | undefined;
@@ -222,6 +227,10 @@ export async function ejectCommand(
   let contractIncludes: Set<string> | undefined;
   let contractSourceFile: string | undefined;
   let configInlineDescriptors: readonly DeclarativeToolDescriptor[] | undefined;
+  let gatewayConfigForBundle: ReturnType<typeof parseGatewayConfig> | undefined;
+  let availableContractsForBundle: NonNullable<
+    ReturnType<typeof parseGatewayConfig>["contracts"]
+  > = [];
 
   if (isGateway && parsedConfig) {
     const resolved = resolveConfigSecrets(parsedConfig);
@@ -229,8 +238,23 @@ export async function ejectCommand(
     storageConfig = gatewayConfig.storage;
     allowInsecureHttp = gatewayConfig.security.allowInsecureHttp ?? false;
 
+    gatewayConfigForBundle = gatewayConfig;
     const availableContracts = gatewayConfig.contracts ?? [];
-    if (availableContracts.length === 0) {
+    availableContractsForBundle = availableContracts;
+    if (options.bundle !== undefined) {
+      if (options.contract !== undefined) {
+        return {
+          ok: false,
+          contractName: options.contract,
+          outputDir: "",
+          manifest: {} as ProjectManifest,
+          filesWritten: [],
+          error: "Choose either --contract or --bundle, not both.",
+        };
+      }
+      targetContractName = `bundle:${options.bundle}`;
+      targetTenantId = options.tenant ?? "";
+    } else if (availableContracts.length === 0) {
       return {
         ok: false,
         contractName: options.contract ?? "unknown",
@@ -241,59 +265,75 @@ export async function ejectCommand(
       };
     }
 
-    let selectedContract: (typeof availableContracts)[number];
-    if (options.contract !== undefined) {
-      const match = availableContracts.find((c) => c.name === options.contract);
-      if (!match) {
+    if (options.bundle === undefined) {
+      let selectedContract: (typeof availableContracts)[number];
+      if (options.contract !== undefined) {
+        const match = availableContracts.find(
+          (c) => c.name === options.contract,
+        );
+        if (!match) {
+          const names = availableContracts.map((c) => c.name).join(", ");
+          return {
+            ok: false,
+            contractName: options.contract,
+            outputDir: "",
+            manifest: {} as ProjectManifest,
+            filesWritten: [],
+            error: `Contract '${options.contract}' was not found in gateway configuration. Available contracts: ${names}`,
+          };
+        }
+        selectedContract = match;
+      } else if (availableContracts.length === 1) {
+        selectedContract = availableContracts[0]!;
+      } else {
         const names = availableContracts.map((c) => c.name).join(", ");
         return {
           ok: false,
-          contractName: options.contract,
+          contractName: "unknown",
           outputDir: "",
           manifest: {} as ProjectManifest,
           filesWritten: [],
-          error: `Contract '${options.contract}' was not found in gateway configuration. Available contracts: ${names}`,
+          error: `Multiple contracts found in gateway configuration (${names}). Please specify --contract <name>.`,
         };
       }
-      selectedContract = match;
-    } else if (availableContracts.length === 1) {
-      selectedContract = availableContracts[0]!;
-    } else {
-      const names = availableContracts.map((c) => c.name).join(", ");
+
+      targetContractName = selectedContract.name;
+      targetTenantId = options.tenant ?? selectedContract.tenantId ?? "default";
+      if (selectedContract.destination) {
+        rawDestination = {
+          baseUrl: selectedContract.destination.baseUrl,
+          allowedHosts: selectedContract.destination.allowedHosts,
+        };
+      }
+      if (selectedContract.tools?.exclude) {
+        contractExcludes = new Set(selectedContract.tools.exclude);
+      }
+      if (selectedContract.tools?.include) {
+        contractIncludes = new Set(selectedContract.tools.include);
+      }
+      contractSourceFile =
+        selectedContract.spec ??
+        (selectedContract as { source?: string }).source;
+      const rawDesc =
+        (selectedContract as { descriptors?: unknown }).descriptors ??
+        (selectedContract.metadata as { descriptors?: unknown } | undefined)
+          ?.descriptors;
+      if (Array.isArray(rawDesc)) {
+        configInlineDescriptors = rawDesc as DeclarativeToolDescriptor[];
+      }
+    }
+  } else if (configPath !== undefined) {
+    if (options.bundle !== undefined) {
       return {
         ok: false,
-        contractName: "unknown",
+        contractName: `bundle:${options.bundle}`,
         outputDir: "",
         manifest: {} as ProjectManifest,
         filesWritten: [],
-        error: `Multiple contracts found in gateway configuration (${names}). Please specify --contract <name>.`,
+        error:
+          "--bundle requires a gateway configuration with contracts and a shared revisionRegistry.",
       };
     }
-
-    targetContractName = selectedContract.name;
-    targetTenantId = options.tenant ?? selectedContract.tenantId ?? "default";
-    if (selectedContract.destination) {
-      rawDestination = {
-        baseUrl: selectedContract.destination.baseUrl,
-        allowedHosts: selectedContract.destination.allowedHosts,
-      };
-    }
-    if (selectedContract.tools?.exclude) {
-      contractExcludes = new Set(selectedContract.tools.exclude);
-    }
-    if (selectedContract.tools?.include) {
-      contractIncludes = new Set(selectedContract.tools.include);
-    }
-    contractSourceFile =
-      selectedContract.spec ?? (selectedContract as { source?: string }).source;
-    const rawDesc =
-      (selectedContract as { descriptors?: unknown }).descriptors ??
-      (selectedContract.metadata as { descriptors?: unknown } | undefined)
-        ?.descriptors;
-    if (Array.isArray(rawDesc)) {
-      configInlineDescriptors = rawDesc as DeclarativeToolDescriptor[];
-    }
-  } else if (configPath !== undefined) {
     const serverConfig = await loadServerConfigFile(configPath);
     targetContractName =
       options.contract ?? serverConfig.config.name ?? "chainmcp-server";
@@ -317,6 +357,278 @@ export async function ejectCommand(
     };
   }
 
+  let bundleDescriptors: DeclarativeToolDescriptor[] | undefined;
+  if (options.bundle !== undefined) {
+    const bundleId = options.bundle;
+    const artifactName = `bundle:${bundleId}`;
+    if (!isGateway || !gatewayConfigForBundle) {
+      return {
+        ok: false,
+        contractName: artifactName,
+        outputDir: "",
+        manifest: {} as ProjectManifest,
+        filesWritten: [],
+        error:
+          "--bundle requires a gateway configuration with contracts and a shared revisionRegistry.",
+      };
+    }
+    if (!gatewayConfigForBundle.revisionRegistry.enabled) {
+      return {
+        ok: false,
+        contractName: artifactName,
+        outputDir: "",
+        manifest: {} as ProjectManifest,
+        filesWritten: [],
+        error:
+          "--bundle requires `revisionRegistry.enabled: true` so bundle revisions are persisted in shared storage.",
+      };
+    }
+    const contractTenants = [
+      ...new Set(
+        availableContractsForBundle
+          .map((c) => c.tenantId)
+          .filter((t): t is string => typeof t === "string" && t.length > 0),
+      ),
+    ];
+    if (options.tenant === undefined) {
+      if (contractTenants.length === 1) {
+        targetTenantId = contractTenants[0]!;
+      } else {
+        return {
+          ok: false,
+          contractName: artifactName,
+          outputDir: "",
+          manifest: {} as ProjectManifest,
+          filesWritten: [],
+          error: `Tenant required for --bundle. Pass --tenant <id>. Known tenants: ${contractTenants.join(", ") || "(none)"}`,
+        };
+      }
+    } else {
+      targetTenantId = options.tenant;
+    }
+    targetContractName = artifactName;
+    const bundleDriver =
+      options.storagePath !== undefined
+        ? new SqliteStorageDriver({ path: resolve(cwd, options.storagePath) })
+        : storageConfig && storageConfig.enabled
+          ? createStorageDriverFromConfig(storageConfig)
+          : undefined;
+    if (!bundleDriver) {
+      return {
+        ok: false,
+        contractName: artifactName,
+        outputDir: "",
+        manifest: {} as ProjectManifest,
+        filesWritten: [],
+        error:
+          "--bundle requires storage.enabled: true or --storage-path for the shared revision store.",
+      };
+    }
+    try {
+      await bundleDriver.init();
+      const revisionStore = new KeyValueRevisionStore({
+        store: bundleDriver.getKeyValueStore(
+          gatewayConfigForBundle.revisionRegistry.namespace,
+        ),
+      });
+      const stored = options.revision
+        ? await revisionStore.getRevision(
+            targetTenantId,
+            artifactName,
+            options.revision,
+          )
+        : await (async () => {
+            const pointer = await revisionStore.getActive(
+              targetTenantId,
+              artifactName,
+            );
+            return pointer
+              ? await revisionStore.getRevision(
+                  targetTenantId,
+                  artifactName,
+                  pointer.revisionId,
+                )
+              : null;
+          })();
+      if (!stored) {
+        throw new Error(
+          options.revision
+            ? `Bundle '${bundleId}' revision '${options.revision}' was not found for tenant '${targetTenantId}'.`
+            : `Bundle '${bundleId}' has no active revision for tenant '${targetTenantId}'. Pass --revision <id> to eject a specific revision.`,
+        );
+      }
+      const definition = readBundleDefinition(stored);
+      if (!definition) {
+        throw new Error(
+          `Stored revision '${stored.revisionId}' for '${artifactName}' has no bundle definition metadata.`,
+        );
+      }
+      rawDestination = {
+        baseUrl: stored.destinationPolicy.baseUrl,
+        allowedHosts: stored.destinationPolicy.allowedHosts,
+      };
+      let adminStore: StorageDescriptorRevisionStore | undefined;
+      try {
+        adminStore = await StorageDescriptorRevisionStore.open(bundleDriver);
+      } catch {
+        adminStore = undefined;
+      }
+      const descriptorCache = new Map<
+        string,
+        DeclarativeToolDescriptor[] | null
+      >();
+      const loadSourceDescriptors = async (
+        contractName: string,
+        sourceRevisionId: string,
+      ): Promise<DeclarativeToolDescriptor[] | null> => {
+        const cached = descriptorCache.get(contractName);
+        if (cached !== undefined) return cached;
+        let resolved: DeclarativeToolDescriptor[] | null = null;
+        if (adminStore) {
+          try {
+            const records = await adminStore.listRevisions(
+              targetTenantId,
+              contractName,
+            );
+            const matched = records.find(
+              (record) =>
+                record.gatewayRevisionId === sourceRevisionId &&
+                record.descriptors.length > 0,
+            );
+            if (matched) {
+              resolved = [...matched.descriptors];
+            } else {
+              const active = await adminStore.getActive(
+                targetTenantId,
+                contractName,
+              );
+              if (active) resolved = [...active.descriptors];
+            }
+          } catch {
+            resolved = null;
+          }
+        }
+        if (!resolved) {
+          const contractConfig = availableContractsForBundle.find(
+            (contract) => contract.name === contractName,
+          );
+          if (contractConfig) {
+            const rawDescriptors =
+              (contractConfig as { descriptors?: unknown }).descriptors ??
+              contractConfig.metadata?.descriptors;
+            if (Array.isArray(rawDescriptors) && rawDescriptors.length > 0) {
+              resolved = [...(rawDescriptors as DeclarativeToolDescriptor[])];
+            } else {
+              const sourceFile =
+                contractConfig.spec ??
+                (contractConfig as { source?: string }).source;
+              if (sourceFile) {
+                const specFullPath = resolve(
+                  configPath ? dirname(configPath) : cwd,
+                  sourceFile,
+                );
+                if (await fileExists(specFullPath)) {
+                  const specContent = await readFile(specFullPath, "utf8");
+                  const compiled = compileOpenApi(specContent, {
+                    strict: true,
+                  });
+                  if (compiled.ok) {
+                    resolved = compiled.tools.map((op) => ({
+                      descriptorVersion: 1,
+                      name: op.name,
+                      description: op.description,
+                      enabled: true,
+                      inputSchema: op.inputSchema,
+                      request: {
+                        method:
+                          op.method.toUpperCase() as DeclarativeHttpMethod,
+                        path: op.path,
+                        parameters: op.parameters.map((param) => ({
+                          name: param.name,
+                          in: param.in,
+                          required: param.required,
+                        })),
+                        ...(op.requestBody
+                          ? {
+                              body: {
+                                mediaType: op.requestBody.mediaType,
+                                required: op.requestBody.required,
+                              },
+                            }
+                          : {}),
+                      },
+                      ...(op.operation.requiredScopes &&
+                      op.operation.requiredScopes.length > 0
+                        ? {
+                            policy: {
+                              requiredScopes: op.operation.requiredScopes,
+                            },
+                          }
+                        : {}),
+                    }));
+                  }
+                }
+              }
+            }
+          }
+        }
+        descriptorCache.set(contractName, resolved);
+        return resolved;
+      };
+      const curated: DeclarativeToolDescriptor[] = [];
+      for (const entry of definition.tools) {
+        const sourceDescriptors = await loadSourceDescriptors(
+          entry.contract,
+          entry.revisionId,
+        );
+        if (!sourceDescriptors) {
+          throw new Error(
+            `Bundle source '${entry.contract}' (revision '${entry.revisionId}') has no descriptor definition in this configuration or admin storage.`,
+          );
+        }
+        const source = sourceDescriptors.find(
+          (descriptor) => descriptor.name === entry.tool,
+        );
+        if (!source) {
+          throw new Error(
+            `Bundle source tool '${entry.contract}.${entry.tool}' was not found in the available descriptors for revision '${entry.revisionId}'.`,
+          );
+        }
+        const policy = { ...(source.policy ?? {}) };
+        if (entry.projection !== undefined) {
+          policy.outputFields = entry.projection;
+        }
+        if (entry.cache !== undefined) {
+          policy.cacheTtlSeconds = entry.cache.ttlSeconds;
+        }
+        curated.push({
+          ...source,
+          name: entry.name,
+          description: entry.description ?? source.description,
+          enabled: true,
+          ...(Object.keys(policy).length > 0 ? { policy } : {}),
+        });
+      }
+      bundleDescriptors = curated;
+      contractRevisionId = stored.revisionId;
+    } catch (error) {
+      return {
+        ok: false,
+        contractName: artifactName,
+        outputDir: "",
+        manifest: {} as ProjectManifest,
+        filesWritten: [],
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      try {
+        await bundleDriver.close();
+      } catch {
+        // Driver close cleanup
+      }
+    }
+  }
+
   // 2. Validate destination policy (SSRF protection & invariant checks)
   const destValidation = validateDestinationPolicy(
     rawDestination,
@@ -334,8 +646,9 @@ export async function ejectCommand(
   }
 
   // 3. Retrieve descriptors and active revision from storage or contract source
-  let descriptors: DeclarativeToolDescriptor[] | undefined;
-  let contractRevisionId: string | undefined;
+  let descriptors: DeclarativeToolDescriptor[] | undefined = bundleDescriptors
+    ? [...bundleDescriptors]
+    : undefined;
 
   let storageDriver: StorageDriver | undefined;
   if (options.storagePath) {
@@ -346,7 +659,7 @@ export async function ejectCommand(
     storageDriver = createStorageDriverFromConfig(storageConfig);
   }
 
-  if (storageDriver) {
+  if (!bundleDescriptors && storageDriver) {
     try {
       await storageDriver.init();
       const store = await StorageDescriptorRevisionStore.open(storageDriver);
@@ -367,7 +680,7 @@ export async function ejectCommand(
   }
 
   // Fallback: compile from contract source file or inline descriptors
-  if (!descriptors || descriptors.length === 0) {
+  if (!bundleDescriptors && (!descriptors || descriptors.length === 0)) {
     if (configInlineDescriptors && configInlineDescriptors.length > 0) {
       descriptors = [...configInlineDescriptors];
       contractRevisionId = `inline_${targetContractName}`;
@@ -447,12 +760,14 @@ export async function ejectCommand(
   }
 
   // 4. Apply curation filters: exclude disabled tools and pruned tools
-  const curatedDescriptors = descriptors.filter((d) => {
-    if (d.enabled === false) return false;
-    if (contractExcludes.has(d.name)) return false;
-    if (contractIncludes && !contractIncludes.has(d.name)) return false;
-    return true;
-  });
+  const curatedDescriptors = bundleDescriptors
+    ? [...bundleDescriptors]
+    : descriptors.filter((d) => {
+        if (d.enabled === false) return false;
+        if (contractExcludes.has(d.name)) return false;
+        if (contractIncludes && !contractIncludes.has(d.name)) return false;
+        return true;
+      });
 
   if (curatedDescriptors.length === 0) {
     return {
@@ -492,9 +807,10 @@ export async function ejectCommand(
   }
 
   // 6. Target directory check
+  const artifactBaseName = targetContractName.replace(/[^A-Za-z0-9_-]/g, "-");
   const outputDir = resolve(
     cwd,
-    options.output ?? `./${targetContractName}-server`,
+    options.output ?? `./${artifactBaseName}-server`,
   );
   if (!options.force && (await fileExists(outputDir))) {
     const empty = await isDirectoryEmpty(outputDir);
@@ -543,7 +859,7 @@ export async function ejectCommand(
     contractRevision: contractRevisionId,
   });
   const descriptorsContent = `${JSON.stringify(curatedDescriptors, null, 2)}\n`;
-  const projectName = `${targetContractName}-server`;
+  const projectName = `${artifactBaseName}-server`;
 
   const manifest = attachCompiledToolsArtifact(
     buildDeclarativeManifest(projectName, compiledOperations, {

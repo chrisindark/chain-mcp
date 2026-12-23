@@ -99,7 +99,7 @@ describe("agent-server command and Meta-MCP server (M14-2)", () => {
 
     expect(serverHandle.ok).toBe(true);
     expect(serverHandle.serverName).toBe("chainmcp-agent-server");
-    expect(serverHandle.toolCount).toBe(14);
+    expect(serverHandle.toolCount).toBe(18);
 
     await serverHandle.close();
     await serverHandle.closed;
@@ -120,7 +120,7 @@ describe("agent-server command and Meta-MCP server (M14-2)", () => {
     expect(serverHandle.ok).toBe(true);
     expect(serverHandle.url).toBeDefined();
     expect(serverHandle.url?.protocol).toBe("http:");
-    expect(serverHandle.toolCount).toBe(14);
+    expect(serverHandle.toolCount).toBe(18);
 
     await serverHandle.close();
     await serverHandle.closed;
@@ -187,7 +187,7 @@ describe("agent-server command and Meta-MCP server (M14-2)", () => {
 
       // 1. tools/list verification
       const listResponse = await client.listTools();
-      expect(listResponse.tools).toHaveLength(14);
+      expect(listResponse.tools).toHaveLength(18);
 
       const toolNames = listResponse.tools.map((t) => t.name);
       expect(toolNames).toContain("chainmcp_list_contracts");
@@ -204,6 +204,10 @@ describe("agent-server command and Meta-MCP server (M14-2)", () => {
       expect(toolNames).toContain("chainmcp_get_diagnostics");
       expect(toolNames).toContain("chainmcp_submit_proposal");
       expect(toolNames).toContain("chainmcp_list_proposals");
+      expect(toolNames).toContain("chainmcp_list_bundles");
+      expect(toolNames).toContain("chainmcp_get_bundle");
+      expect(toolNames).toContain("chainmcp_publish_bundle");
+      expect(toolNames).toContain("chainmcp_manage_bundle");
 
       // Verify every tool schema has type: object and additionalProperties: false
       for (const t of listResponse.tools) {
