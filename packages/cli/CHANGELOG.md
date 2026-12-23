@@ -1,5 +1,36 @@
 # @chainmcp/cli
 
+## 0.12.0
+
+### Minor Changes
+
+- ed42081: Fix the P1-1–P1-9 audit gaps: persist a shared handle HMAC secret in storage
+  (or accept `jsonNavigation.handles.secret`) so result handles survive restarts
+  and resolve across replicas, use a random handle counter seed, allow the empty
+  tenant scope in unpinned local servers, add a read-only `storage` readiness
+  dependency, fix healthy `degradedReady` labeling on `/readyz`, resolve relative
+  `--config` paths and generated tokenizer modules from the config directory, and
+  emit stable error codes plus accurate `active` state from the gateway revision
+  commands.
+  Also refreshes transitive dev dependencies (`vite`, `es-toolkit`) to clear high/critical `pnpm audit` findings.
+
+### Patch Changes
+
+- Updated dependencies [ed42081]
+  - @chainmcp/config@0.12.0
+  - @chainmcp/json-navigation@0.12.0
+  - @chainmcp/server@0.12.0
+  - @chainmcp/admin@0.12.0
+  - @chainmcp/gateway@0.12.0
+  - @chainmcp/analytics@0.12.0
+  - @chainmcp/auth@0.12.0
+  - @chainmcp/compiler@0.12.0
+  - @chainmcp/core@0.12.0
+  - @chainmcp/declarative@0.12.0
+  - @chainmcp/executor@0.12.0
+  - @chainmcp/rate-limit@0.12.0
+  - @chainmcp/storage@0.12.0
+
 ## 0.11.3
 
 ### Patch Changes

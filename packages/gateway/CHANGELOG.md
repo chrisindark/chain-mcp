@@ -1,5 +1,16 @@
 # @chainmcp/gateway
 
+## 0.12.0
+
+### Patch Changes
+
+- Updated dependencies [ed42081]
+  - @chainmcp/server@0.12.0
+  - @chainmcp/auth@0.12.0
+  - @chainmcp/compiler@0.12.0
+  - @chainmcp/core@0.12.0
+  - @chainmcp/executor@0.12.0
+
 ## 0.11.3
 
 ### Patch Changes
