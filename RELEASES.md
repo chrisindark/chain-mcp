@@ -44,7 +44,7 @@ Versioning is managed with [Changesets](https://github.com/changesets/changesets
 ## Release checklist
 
 - [ ] Relevant roadmap acceptance criteria are met across all milestones (Milestones 0–9 verified; Milestone 10 gates prepared but release withheld, see [Release status](#release-status); the supported-version matrix is documented, but as a pre-1.0 intended-support document—not a published 1.0 guarantee—until a `1.0.0` artifact ships).
-- [x] Every releasable change has a changeset, and pending changesets are applied (version 0.11.3 published to npm with provenance attestations and an automated GitHub release via the release workflow).
+- [x] Every releasable change has a changeset, and pending changesets are applied (version 0.12.0 published to npm with provenance attestations and an automated GitHub release via the release workflow).
 - [x] Root and package versions match (`pnpm version:check`).
 - [x] Changelog and release notes are updated (`CHANGELOG.md`).
 - [x] Documentation, supported version matrix, and migration/rollback notes are complete (`docs/supported-versions.md`, `docs/migration-and-rollback.md`).

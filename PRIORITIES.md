@@ -1,6 +1,6 @@
 # ChainMcp Priorities — Local-First Path to 1.0
 
-**Status:** pre-1.0 (`0.11.x`)
+**Status:** pre-1.0 (`0.12.x`)
 **Baseline:** `pnpm check` green (format, lint, build, typecheck, all workspace tests, SBOM, version sync).
 **Scope:** all workspace packages and capabilities. Published releases are on the public npm registry under the `@chainmcp` scope.
 
