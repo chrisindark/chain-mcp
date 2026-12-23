@@ -38,6 +38,7 @@ export class ToolTracer implements CoreToolTracer {
     toolName: string,
     context: ToolContext,
     contractRevision?: string | undefined,
+    contractName?: string | undefined,
   ): Span {
     try {
       if (this.sampleRatio < 1.0 && Math.random() >= this.sampleRatio) {
@@ -55,6 +56,7 @@ export class ToolTracer implements CoreToolTracer {
           "tenant.id": context.tenantId,
           "principal.id": context.principal?.id ?? "unknown",
           "mcp.request_id": context.requestId,
+          ...(contractName ? { "contract.name": contractName } : {}),
           ...(contractRevision
             ? { "contract.revision": contractRevision }
             : {}),

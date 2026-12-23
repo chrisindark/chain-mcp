@@ -202,6 +202,9 @@ describePostgres("PostgresStorageDriver (integration)", () => {
         timestamp: 500,
         tenantId: "t1",
         toolName: "fetch_data",
+        contractName: "bundle:core",
+        contractRevision: "rev-2",
+        bundleId: "core",
         isError: true,
         errorCode: "UPSTREAM_FAILURE",
         tokenCount: 42,
@@ -235,7 +238,17 @@ describePostgres("PostgresStorageDriver (integration)", () => {
       cached: true,
       errorCode: "UPSTREAM_FAILURE",
       tokenCount: 42,
+      contractName: "bundle:core",
+      contractRevision: "rev-2",
+      bundleId: "core",
     });
+
+    const attributed = await ring.query({
+      contractName: "bundle:core",
+      contractRevision: "rev-2",
+      bundleId: "core",
+    });
+    expect(attributed.map((event) => event.id)).toEqual(["ev-5"]);
 
     const bounded = await ring.query({ since: 250, until: 450 });
     expect(bounded.map((event) => event.id)).toEqual(["ev-3", "ev-4"]);

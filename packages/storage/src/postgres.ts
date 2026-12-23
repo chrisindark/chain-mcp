@@ -337,8 +337,8 @@ export class PostgresTelemetryRingBuffer implements TelemetryRingBuffer {
 
   private static readonly INSERT_SQL = `
     INSERT INTO chainmcp_telemetry
-      (id, timestamp, tenant_id, tool_name, duration_ms, is_error, error_code, cached, token_count, metadata)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      (id, timestamp, tenant_id, tool_name, contract_name, contract_revision, bundle_id, duration_ms, is_error, error_code, cached, token_count, metadata)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
   `;
 
   private static parameters(event: TelemetryEvent): unknown[] {
@@ -347,6 +347,9 @@ export class PostgresTelemetryRingBuffer implements TelemetryRingBuffer {
       event.timestamp,
       event.tenantId ?? null,
       event.toolName ?? null,
+      event.contractName ?? null,
+      event.contractRevision ?? null,
+      event.bundleId ?? null,
       event.durationMs ?? null,
       event.isError ?? false,
       event.errorCode ?? null,
@@ -410,7 +413,8 @@ export class PostgresTelemetryRingBuffer implements TelemetryRingBuffer {
     const placeholder = (): string => `$${params.length + 1}`;
 
     let sql = `SELECT id, timestamp::double precision AS timestamp, tenant_id,
-                      tool_name, duration_ms, is_error, error_code, cached,
+                      tool_name, contract_name, contract_revision, bundle_id,
+                      duration_ms, is_error, error_code, cached,
                       token_count, metadata
                FROM chainmcp_telemetry WHERE 1=1`;
 
@@ -421,6 +425,18 @@ export class PostgresTelemetryRingBuffer implements TelemetryRingBuffer {
     if (options?.toolName) {
       sql += ` AND tool_name = ${placeholder()}`;
       params.push(options.toolName);
+    }
+    if (options?.contractName) {
+      sql += ` AND contract_name = ${placeholder()}`;
+      params.push(options.contractName);
+    }
+    if (options?.contractRevision) {
+      sql += ` AND contract_revision = ${placeholder()}`;
+      params.push(options.contractRevision);
+    }
+    if (options?.bundleId) {
+      sql += ` AND bundle_id = ${placeholder()}`;
+      params.push(options.bundleId);
     }
     if (options?.since !== undefined) {
       sql += ` AND timestamp >= ${placeholder()}`;
@@ -450,6 +466,9 @@ export class PostgresTelemetryRingBuffer implements TelemetryRingBuffer {
       timestamp: row.timestamp as number,
       tenantId: (row.tenant_id as string | null) ?? undefined,
       toolName: (row.tool_name as string | null) ?? undefined,
+      contractName: (row.contract_name as string | null) ?? undefined,
+      contractRevision: (row.contract_revision as string | null) ?? undefined,
+      bundleId: (row.bundle_id as string | null) ?? undefined,
       durationMs: (row.duration_ms as number | null) ?? undefined,
       isError: row.is_error === true,
       errorCode: (row.error_code as string | null) ?? undefined,

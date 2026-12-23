@@ -71,15 +71,20 @@ import {
   MAX_DECLARATIVE_ADMIN_REQUEST_BYTES,
   type DeclarativeAdminAuditEvent,
   type DeclarativeAdminAuditEventType,
+  type DeclarativeAdminBundleCompareResponse,
   type DeclarativeAdminBundleConnection,
   type DeclarativeAdminBundleDefinition,
   type DeclarativeAdminBundleDefinitionTool,
   type DeclarativeAdminBundleDetail,
+  type DeclarativeAdminBundleInsightsResponse,
+  type DeclarativeAdminBundleMetricsResponse,
   type DeclarativeAdminBundlePreview,
   type DeclarativeAdminBundleProposalSummary,
   type DeclarativeAdminBundleRevisionSummary,
   type DeclarativeAdminBundleStatus,
+  type DeclarativeAdminBundleSuggestion,
   type DeclarativeAdminBundleSummary,
+  type DeclarativeAdminBundleToolComparison,
   type DeclarativeAdminMcpTestResult,
   type DeclarativeAdminContractBinding,
   type DeclarativeAdminOptions,
@@ -125,6 +130,35 @@ const MIN_BODY_LIMIT = 1_024;
 
 function bundleMcpPath(tenantId: string, bundleId: string): string {
   return `/mcp/${encodeURIComponent(tenantId)}/${encodeURIComponent(bundleId)}`;
+}
+
+function readTelemetryScopeQuery(url: URL): {
+  readonly contractName?: string;
+  readonly contractRevision?: string;
+  readonly bundleId?: string;
+} {
+  const rawContract = url.searchParams.get("contract")?.trim();
+  const rawRevision = url.searchParams.get("revision")?.trim();
+  const rawBundle = url.searchParams.get("bundle")?.trim();
+  const contractName =
+    rawContract && rawContract.length > 0 ? rawContract : undefined;
+  const contractRevision =
+    rawRevision && rawRevision.length > 0 ? rawRevision : undefined;
+  const bundleId =
+    rawBundle && rawBundle.length > 0
+      ? rawBundle
+      : contractName?.startsWith("bundle:")
+        ? contractName.slice("bundle:".length)
+        : undefined;
+  const resolvedContract =
+    contractName ?? (bundleId !== undefined ? `bundle:${bundleId}` : undefined);
+  return {
+    ...(resolvedContract !== undefined
+      ? { contractName: resolvedContract }
+      : {}),
+    ...(contractRevision !== undefined ? { contractRevision } : {}),
+    ...(bundleId !== undefined ? { bundleId } : {}),
+  };
 }
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -174,6 +208,13 @@ function formatTelemetryEvent(event: TelemetryEvent): TelemetryEventResponse {
     timestamp: event.timestamp,
     ...(event.tenantId !== undefined ? { tenantId: event.tenantId } : {}),
     ...(event.toolName !== undefined ? { toolName: event.toolName } : {}),
+    ...(event.contractName !== undefined
+      ? { contractName: event.contractName }
+      : {}),
+    ...(event.contractRevision !== undefined
+      ? { contractRevision: event.contractRevision }
+      : {}),
+    ...(event.bundleId !== undefined ? { bundleId: event.bundleId } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     ...(event.isError !== undefined ? { isError: event.isError } : {}),
     ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
@@ -1423,6 +1464,550 @@ export class DeclarativeAdmin {
     );
   }
 
+  private resolveBundleRevision(
+    tenantId: string,
+    bundleId: string,
+    revisionId: string | undefined,
+    options: { allowAll?: boolean; allowAnyKnown?: boolean } = {},
+  ): {
+    readonly bundle: DeclarativeAdminBundleDetail;
+    readonly revisionId: string | "all";
+    readonly revision: ContractRevision | undefined;
+  } {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    if (revisionId === "all" && options.allowAll) {
+      return { bundle, revisionId: "all", revision: undefined };
+    }
+    const targetId =
+      revisionId ?? bundle.activeRevisionId ?? bundle.latestRevisionId;
+    if (targetId === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Bundle '${bundleId}' has no revisions`,
+      );
+    }
+    const summary = bundle.revisions.find(
+      (revision) => revision.revisionId === targetId,
+    );
+    const revision = this.#gateway.getRegistry().getRevision(targetId);
+    if (
+      summary === undefined ||
+      revision === undefined ||
+      revision.tenantId !== tenantId ||
+      revision.contractName !== bundle.contractName
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${targetId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    return { bundle, revisionId: targetId, revision };
+  }
+
+  private async queryBundleEvents(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      readonly revisionId?: string | "all" | undefined;
+      readonly toolName?: string | undefined;
+      readonly isError?: boolean | undefined;
+      readonly since: number;
+      readonly until: number;
+      readonly limit?: number | undefined;
+      readonly offset?: number | undefined;
+      readonly order?: "asc" | "desc" | undefined;
+    },
+  ): Promise<TelemetryEvent[]> {
+    if (!this.#storageDriver) return [];
+    const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+    return await ringBuffer.query({
+      tenantId,
+      contractName: bundleContractName(bundleId),
+      ...(options.revisionId !== undefined && options.revisionId !== "all"
+        ? { contractRevision: options.revisionId }
+        : {}),
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      ...(options.isError !== undefined ? { isError: options.isError } : {}),
+      since: options.since,
+      until: options.until,
+      limit: options.limit ?? 10_000,
+      ...(options.offset !== undefined ? { offset: options.offset } : {}),
+      order: options.order ?? "asc",
+    });
+  }
+
+  private revisionToolNames(
+    bundle: DeclarativeAdminBundleDetail,
+    revisionId: string | "all",
+  ): string[] {
+    if (revisionId === "all") {
+      return [...new Set(bundle.revisions.flatMap((r) => r.toolNames))].sort();
+    }
+    const summary = bundle.revisions.find(
+      (revision) => revision.revisionId === revisionId,
+    );
+    return [...(summary?.toolNames ?? bundle.tools.map((t) => t.name))];
+  }
+
+  async getBundleMetrics(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | "all" | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+      toolName?: string | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleMetricsResponse> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+      { allowAll: true },
+    );
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since =
+      options.since ?? until - Math.max(1_000, options.windowMs ?? 3_600_000);
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: resolved.revisionId,
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      since,
+      until,
+      limit: 10_000,
+    });
+    const metrics = computeTelemetryMetrics(events, since, until);
+    const toolNames = this.revisionToolNames(
+      resolved.bundle,
+      resolved.revisionId,
+    );
+    const lastUsedByTool: Record<string, number> = {};
+    for (const event of events) {
+      if (event.toolName === undefined) continue;
+      const previous = lastUsedByTool[event.toolName] ?? 0;
+      if (event.timestamp > previous) {
+        lastUsedByTool[event.toolName] = event.timestamp;
+      }
+    }
+    const usedTools = new Set(metrics.byTool.map((tool) => tool.toolName));
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: resolved.bundle.contractName,
+      revisionId: resolved.revisionId,
+      ...(resolved.bundle.activeRevisionId !== undefined
+        ? { activeRevisionId: resolved.bundle.activeRevisionId }
+        : {}),
+      window: { since, until },
+      summary: metrics.summary,
+      byTool: metrics.byTool,
+      timeSeries: metrics.timeSeries,
+      unusedTools: toolNames.filter((name) => !usedTools.has(name)),
+      lastUsedByTool,
+    };
+  }
+
+  async getBundleTelemetry(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | "all" | undefined;
+      toolName?: string | undefined;
+      isError?: boolean | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      limit?: number | undefined;
+      offset?: number | undefined;
+      order?: "asc" | "desc" | undefined;
+    } = {},
+  ): Promise<{
+    readonly ok: true;
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly revisionId: string | "all";
+    readonly events: readonly TelemetryEventResponse[];
+    readonly count: number;
+  }> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+      { allowAll: true },
+    );
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since = options.since ?? until - 3_600_000;
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: resolved.revisionId,
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      ...(options.isError !== undefined ? { isError: options.isError } : {}),
+      since,
+      until,
+      limit: options.limit ?? 100,
+      ...(options.offset !== undefined ? { offset: options.offset } : {}),
+      order: options.order ?? "desc",
+    });
+    const formatted = events.map(formatTelemetryEvent);
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      revisionId: resolved.revisionId,
+      events: formatted,
+      count: formatted.length,
+    };
+  }
+
+  async getBundleInsights(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+      analyzerOptions?: DiagnosticAnalyzerOptions | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleInsightsResponse> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+    );
+    const revision = resolved.revision!;
+    const revisionId = resolved.revisionId as string;
+    const now = this.#now();
+    const windowMs = Math.max(1_000, options.windowMs ?? 3_600_000);
+    const until = options.until ?? now;
+    const since = options.since ?? until - windowMs;
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const metrics = computeTelemetryMetrics(events, since, until);
+    const definition = readBundleDefinition(revision);
+    const registry = this.#gateway.getRegistry();
+    const entriesByName = new Map(
+      (definition?.tools ?? []).map((entry) => [entry.name, entry]),
+    );
+    const descriptors: ToolDiagnosticDescriptor[] = [];
+    for (const tool of revision.tools) {
+      const entry = entriesByName.get(tool.name);
+      const sourceRevision = entry
+        ? registry.getRevision(entry.revisionId)
+        : undefined;
+      const method = readOperationMethod(
+        sourceRevision?.metadata,
+        entry?.tool ?? tool.name,
+      );
+      const methodUpper = method?.toUpperCase() ?? "POST";
+      descriptors.push({
+        contractName: resolved.bundle.contractName,
+        name: tool.name,
+        method: methodUpper,
+        requestMethod: methodUpper,
+        policy: {
+          cacheTtlSeconds: tool.cache?.ttlSeconds ?? 0,
+          maxOutputTokens: tool.output?.maxTokens,
+          outputFields: tool.output?.fields,
+          timeoutMs: tool.timeoutMs,
+        },
+        inputSchema: tool.inputSchema as Record<string, unknown> | undefined,
+      });
+    }
+    const diagnostics = analyzeTelemetryDiagnostics(events, {
+      now,
+      windowMs: until - since,
+      tenantId,
+      descriptors,
+      ...options.analyzerOptions,
+    });
+    const usedTools = new Set(metrics.byTool.map((tool) => tool.toolName));
+    const toolNames = revision.tools.map((tool) => tool.name);
+    const unusedTools = toolNames.filter((name) => !usedTools.has(name));
+    const suggestions: DeclarativeAdminBundleSuggestion[] = [];
+    for (const name of unusedTools) {
+      suggestions.push({
+        id: `unused_${name}`,
+        kind: "remove_unused_tool",
+        severity: "info",
+        toolName: name,
+        title: `Unused tool '${name}' (0 calls)`,
+        message: `Tool '${name}' had no invocations in the selected window. Removing it from the next bundle revision reduces tool-list size and model prompt overhead.`,
+        evidence: { requests: 0, windowMs: until - since },
+        apply: { action: "remove_tool" },
+      });
+    }
+    for (const hint of diagnostics.hints) {
+      if (hint.recommendation.action === "configure_projection") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_projection",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          ...(hint.recommendation.suggestedOutputFields !== undefined
+            ? {
+                apply: {
+                  action: "set_projection" as const,
+                  projection: hint.recommendation.suggestedOutputFields,
+                },
+              }
+            : {}),
+        });
+      } else if (hint.recommendation.action === "configure_cache") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_cache",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          apply: {
+            action: "set_cache",
+            ttlSeconds: hint.recommendation.suggestedCacheTtlSeconds ?? 120,
+          },
+        });
+      } else if (hint.recommendation.action === "configure_timeout") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_timeout",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          ...(hint.recommendation.suggestedTimeoutMs !== undefined
+            ? {
+                apply: {
+                  action: "set_timeout" as const,
+                  timeoutMs: hint.recommendation.suggestedTimeoutMs,
+                },
+              }
+            : {}),
+        });
+      } else {
+        suggestions.push({
+          id: hint.id,
+          kind: "review_errors",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+        });
+      }
+    }
+    const baseDefinition = toEditableBundleDefinition(definition);
+    const candidateDefinition = applyBundleSuggestions(
+      baseDefinition,
+      suggestions,
+    );
+    const candidatePreview = this.previewBundle(tenantId, {
+      id: bundleId,
+      tools: candidateDefinition.tools.map(editableToolToReference),
+      maxTools: candidateDefinition.maxTools,
+    });
+    const diff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(revision),
+      (() => {
+        const resolvedPreview = resolveBundleSelection(registry, {
+          tenantId,
+          id: bundleId,
+          tools: candidateDefinition.tools.map(editableToolToReference),
+          maxTools: candidateDefinition.maxTools,
+        });
+        return bundleDiffToolsFromResolved(resolvedPreview);
+      })(),
+      {
+        proposalRevisionId: "candidate",
+        activeRevisionId: revision.revisionId,
+        tenantId,
+        bundleId,
+        contractName: resolved.bundle.contractName,
+      },
+    );
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: resolved.bundle.contractName,
+      revisionId,
+      window: { since, until },
+      toolCount: revision.tools.length,
+      metrics: {
+        summary: metrics.summary,
+        byTool: metrics.byTool,
+        timeSeries: metrics.timeSeries,
+      },
+      unusedTools,
+      diagnostics,
+      suggestions,
+      baseDefinition,
+      candidateDefinition,
+      candidatePreview,
+      diff,
+    };
+  }
+
+  async getBundleCompare(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      fromRevisionId?: string | undefined;
+      toRevisionId?: string | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleCompareResponse> {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const toRevisionId =
+      options.toRevisionId ??
+      bundle.activeRevisionId ??
+      bundle.latestRevisionId;
+    if (toRevisionId === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Bundle '${bundleId}' has no revisions`,
+      );
+    }
+    const toSummary = bundle.revisions.find(
+      (revision) => revision.revisionId === toRevisionId,
+    );
+    if (toSummary === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${toRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const ordered = [...bundle.revisions].sort(
+      (a, b) => a.createdAt - b.createdAt,
+    );
+    const toIndex = ordered.findIndex(
+      (revision) => revision.revisionId === toRevisionId,
+    );
+    const fromRevisionId =
+      options.fromRevisionId ??
+      (toIndex > 0
+        ? ordered[toIndex - 1]!.revisionId
+        : bundle.activeRevisionId && bundle.activeRevisionId !== toRevisionId
+          ? bundle.activeRevisionId
+          : ordered[0]!.revisionId);
+    if (
+      !bundle.revisions.some(
+        (revision) => revision.revisionId === fromRevisionId,
+      )
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${fromRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since =
+      options.since ?? until - Math.max(1_000, options.windowMs ?? 3_600_000);
+    const fromEvents = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: fromRevisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const toEvents = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: toRevisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const fromMetrics = computeTelemetryMetrics(fromEvents, since, until);
+    const toMetrics = computeTelemetryMetrics(toEvents, since, until);
+    const fromSummary = bundle.revisions.find(
+      (revision) => revision.revisionId === fromRevisionId,
+    )!;
+    const fromByTool = new Map(
+      fromMetrics.byTool.map((tool) => [tool.toolName, tool]),
+    );
+    const toByTool = new Map(
+      toMetrics.byTool.map((tool) => [tool.toolName, tool]),
+    );
+    const toolNames = [
+      ...new Set([...fromByTool.keys(), ...toByTool.keys()]),
+    ].sort();
+    const byTool: DeclarativeAdminBundleToolComparison[] = toolNames.map(
+      (toolName) => {
+        const fromTool = fromByTool.get(toolName) ?? null;
+        const toTool = toByTool.get(toolName) ?? null;
+        return {
+          toolName,
+          from: fromTool,
+          to: toTool,
+          delta: {
+            requests: (toTool?.requests ?? 0) - (fromTool?.requests ?? 0),
+            errors: (toTool?.errors ?? 0) - (fromTool?.errors ?? 0),
+            tokens: (toTool?.tokens ?? 0) - (fromTool?.tokens ?? 0),
+            avgDurationMs:
+              (toTool?.avgDurationMs ?? 0) - (fromTool?.avgDurationMs ?? 0),
+          },
+        };
+      },
+    );
+    const round = (value: number) => Math.round(value * 1000) / 1000;
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: bundle.contractName,
+      fromRevisionId,
+      toRevisionId,
+      window: { since, until },
+      from: {
+        revisionId: fromRevisionId,
+        toolCount: fromSummary.toolCount,
+        summary: fromMetrics.summary,
+      },
+      to: {
+        revisionId: toRevisionId,
+        toolCount: toSummary.toolCount,
+        summary: toMetrics.summary,
+      },
+      delta: {
+        requests:
+          toMetrics.summary.totalRequests - fromMetrics.summary.totalRequests,
+        errors: toMetrics.summary.totalErrors - fromMetrics.summary.totalErrors,
+        errorRate: round(
+          toMetrics.summary.errorRate - fromMetrics.summary.errorRate,
+        ),
+        cached: toMetrics.summary.totalCached - fromMetrics.summary.totalCached,
+        cacheHitRatio: round(
+          toMetrics.summary.cacheHitRatio - fromMetrics.summary.cacheHitRatio,
+        ),
+        totalTokens:
+          toMetrics.summary.totalTokens - fromMetrics.summary.totalTokens,
+        avgTokensPerRequest:
+          toMetrics.summary.avgTokensPerRequest -
+          fromMetrics.summary.avgTokensPerRequest,
+        avgDurationMs:
+          toMetrics.summary.avgDurationMs - fromMetrics.summary.avgDurationMs,
+        p95DurationMs:
+          toMetrics.summary.p95DurationMs - fromMetrics.summary.p95DurationMs,
+      },
+      byTool,
+    };
+  }
+
   /** List pending bundle proposals for one bundle or every bundle of a tenant. */
   listBundleProposals(
     tenantId: string,
@@ -1944,6 +2529,7 @@ export class DeclarativeAdmin {
         );
       }
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const now = this.#now();
       const until = url.searchParams.has("until")
         ? Number(url.searchParams.get("until"))
@@ -1959,6 +2545,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         ...(tenantParam ? { tenantId: tenantParam } : {}),
         ...(toolName ? { toolName } : {}),
+        ...scope,
         since,
         until,
         limit: 10_000,
@@ -1984,6 +2571,7 @@ export class DeclarativeAdmin {
         );
       }
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const statusParam = url.searchParams.get("status") ?? undefined;
       const isError =
         statusParam === "error"
@@ -2013,6 +2601,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         ...(tenantParam ? { tenantId: tenantParam } : {}),
         ...(toolName ? { toolName } : {}),
+        ...scope,
         ...(isError !== undefined ? { isError } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(until !== undefined ? { until } : {}),
@@ -2125,6 +2714,7 @@ export class DeclarativeAdmin {
       const tenant = segments[1]!;
       assertTenantAllowed(principal, tenant);
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const now = this.#now();
       const until = url.searchParams.has("until")
         ? Number(url.searchParams.get("until"))
@@ -2140,6 +2730,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         tenantId: tenant,
         ...(toolName ? { toolName } : {}),
+        ...scope,
         since,
         until,
         limit: 10_000,
@@ -2159,6 +2750,7 @@ export class DeclarativeAdmin {
       const tenant = segments[1]!;
       assertTenantAllowed(principal, tenant);
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const statusParam = url.searchParams.get("status") ?? undefined;
       const isError =
         statusParam === "error"
@@ -2188,6 +2780,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         tenantId: tenant,
         ...(toolName ? { toolName } : {}),
+        ...scope,
         ...(isError !== undefined ? { isError } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(until !== undefined ? { until } : {}),
@@ -3254,6 +3847,124 @@ export class DeclarativeAdmin {
     if (rest.length === 3 && rest[1] === "mcp" && rest[2] === "test") {
       assertMethod(request, ["POST"]);
       return jsonResponse(200, this.testBundleMcp(tenantId, bundleId));
+    }
+
+    if (rest.length === 2 && rest[1] === "metrics") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleMetrics(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+          ...(toolName !== undefined ? { toolName } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "insights") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleInsights(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "compare") {
+      assertMethod(request, ["GET"]);
+      const fromParam = url.searchParams.get("from") ?? undefined;
+      const toParam = url.searchParams.get("to") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleCompare(tenantId, bundleId, {
+          ...(fromParam !== undefined ? { fromRevisionId: fromParam } : {}),
+          ...(toParam !== undefined ? { toRevisionId: toParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "telemetry") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const statusParam = url.searchParams.get("status") ?? undefined;
+      const isError =
+        statusParam === "error"
+          ? true
+          : statusParam === "success"
+            ? false
+            : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const limit = url.searchParams.has("limit")
+        ? Math.min(1000, Math.max(1, Number(url.searchParams.get("limit"))))
+        : 100;
+      const offset = url.searchParams.has("offset")
+        ? Math.max(0, Number(url.searchParams.get("offset")))
+        : 0;
+      const order = url.searchParams.get("order") === "asc" ? "asc" : "desc";
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleTelemetry(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(toolName !== undefined ? { toolName } : {}),
+          ...(isError !== undefined ? { isError } : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+          limit,
+          offset,
+          order,
+        }),
+      );
     }
 
     if (rest.length === 2 && rest[1] === "proposals") {
@@ -4376,6 +5087,10 @@ export class DeclarativeAdmin {
             timestamp: this.#now(),
             tenantId: binding.tenantId,
             toolName,
+            contractName: tool.contractName ?? binding.contractName,
+            ...(tool.contractRevision !== undefined
+              ? { contractRevision: tool.contractRevision }
+              : {}),
             durationMs: executionTimeMs,
             isError: true,
             errorCode:
@@ -4453,6 +5168,10 @@ export class DeclarativeAdmin {
           timestamp: this.#now(),
           tenantId: binding.tenantId,
           toolName,
+          contractName: tool.contractName ?? binding.contractName,
+          ...(tool.contractRevision !== undefined
+            ? { contractRevision: tool.contractRevision }
+            : {}),
           durationMs: executionTimeMs,
           isError: false,
           cached: false,
@@ -6402,6 +7121,75 @@ function readToolOperationMeta(
     if (typeof path === "string") set(name, undefined, path);
   }
   return result;
+}
+
+function readOperationMethod(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  toolName: string,
+): string | undefined {
+  return readToolOperationMeta(metadata).get(toolName)?.method;
+}
+
+function editableToolVisibleName(
+  tool: DeclarativeAdminBundleDefinitionTool,
+): string {
+  const base = tool.name ?? tool.tool;
+  return tool.prefix !== undefined ? `${tool.prefix}__${base}` : base;
+}
+
+function editableToolToReference(
+  tool: DeclarativeAdminBundleDefinitionTool,
+): BundleToolReference {
+  return {
+    contract: tool.contract,
+    tool: tool.tool,
+    revisionId: tool.revisionId,
+    ...(tool.name !== undefined ? { name: tool.name } : {}),
+    ...(tool.prefix !== undefined ? { prefix: tool.prefix } : {}),
+    ...(tool.description !== undefined
+      ? { description: tool.description }
+      : {}),
+    ...(tool.projection !== undefined ? { projection: tool.projection } : {}),
+    ...(tool.cache !== undefined ? { cache: tool.cache } : {}),
+  };
+}
+
+function applyBundleSuggestions(
+  definition: DeclarativeAdminBundleDefinition,
+  suggestions: readonly DeclarativeAdminBundleSuggestion[],
+): DeclarativeAdminBundleDefinition {
+  let tools = definition.tools.map((tool) => ({ ...tool }));
+  const unused = new Set(
+    suggestions
+      .filter((suggestion) => suggestion.kind === "remove_unused_tool")
+      .map((suggestion) => suggestion.toolName),
+  );
+  if (unused.size > 0) {
+    const remaining = tools.filter(
+      (tool) => !unused.has(editableToolVisibleName(tool)),
+    );
+    if (remaining.length > 0) {
+      tools = remaining;
+    }
+  }
+  for (const suggestion of suggestions) {
+    const apply = suggestion.apply;
+    if (apply === undefined) continue;
+    const index = tools.findIndex(
+      (tool) => editableToolVisibleName(tool) === suggestion.toolName,
+    );
+    if (index < 0) continue;
+    const current = tools[index]!;
+    if (apply.action === "set_projection") {
+      tools[index] = { ...current, projection: apply.projection };
+    } else if (apply.action === "set_cache") {
+      tools[index] = {
+        ...current,
+        cache: { ttlSeconds: apply.ttlSeconds },
+      };
+    }
+  }
+  return { maxTools: definition.maxTools, tools };
 }
 
 function readBundlePublishInput(body: unknown): {

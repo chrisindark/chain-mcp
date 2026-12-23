@@ -11,11 +11,14 @@ import {
   StorageDescriptorRevisionStore,
   type DeclarativeAdminContractBinding,
 } from "@chainmcp/admin";
+import { TelemetryRecordingSink } from "@chainmcp/analytics";
 import {
   createStorageDriverFromConfig,
+  loadTokenizerFromConfig,
   parseGatewayConfig,
   resolveConfigSecrets,
   type StorageConfig,
+  type TokenMetricsConfig,
 } from "@chainmcp/config";
 import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
 import { MemoryStorageDriver, type StorageDriver } from "@chainmcp/storage";
@@ -95,6 +98,7 @@ export async function studioCommand(
   }
 
   let storageConfig: StorageConfig | undefined;
+  let tokenMetricsConfig: TokenMetricsConfig | undefined;
   let parsedConfig: unknown | undefined;
   const bindings: DeclarativeAdminContractBinding[] = [];
   const configSources: Array<{
@@ -134,6 +138,7 @@ export async function studioCommand(
         const resolved = resolveConfigSecrets(parsed);
         const gatewayConfig = parseGatewayConfig(resolved.config);
         storageConfig = gatewayConfig.storage;
+        tokenMetricsConfig = gatewayConfig.tokenMetrics;
         if (gatewayConfig.revisionRegistry.enabled) {
           revisionNamespace = gatewayConfig.revisionRegistry.namespace;
         }
@@ -248,9 +253,23 @@ export async function studioCommand(
   const revisionStore = new KeyValueRevisionStore({
     store: storageDriver.getKeyValueStore(revisionNamespace),
   });
+  const tokenizer = await loadTokenizerFromConfig(
+    tokenMetricsConfig ?? {
+      enabled: true,
+      tokenizer: "approximate",
+      modelId: "cl100k_base",
+      charactersPerToken: 4,
+    },
+    { baseDir: configPath ? dirname(resolve(configPath)) : cwd },
+  );
+  const metrics = new TelemetryRecordingSink({
+    ringBuffer: storageDriver.getTelemetryRingBuffer(),
+  });
   const gateway = new DynamicGateway({
     revisionIds: "content",
     revisionStore,
+    metrics,
+    ...(tokenizer !== undefined ? { tokenizer } : {}),
   });
   const admin = new DeclarativeAdmin({
     gateway,

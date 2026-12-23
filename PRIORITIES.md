@@ -780,6 +780,30 @@ tools/list" actions. Tests: `packages/cli/tests/studio.test.ts` (live MCP client
 against a published bundle, unauthorized 401, scoped tools, inactive 409),
 `packages/admin/tests/bundles.test.ts`, and `packages/admin/tests/snippets.test.ts`.
 
+### P1-16 — Bundle/revision metrics and next-version feedback loop
+
+**Status: done (2026-12-23).** Added contract attribution to
+`ToolDefinition`/`RuntimeEvent`, tool tracer spans (`contract.name`), span
+derivation and OTLP telemetry (`contractName`, `contractRevision`, derived
+`bundleId`). Telemetry storage (memory, SQLite, PostgreSQL + additive migration
+v2) now stores and filters by `contractName`, `contractRevision`, and
+`bundleId`. Studio wires `TelemetryRecordingSink` into its gateway with an
+approximate/config tokenizer, so MCP bundle calls record exactly one telemetry
+event with the bundle contract and active revision. Added bundle APIs:
+`GET .../bundles/{id}/metrics`, `GET .../bundles/{id}/telemetry`,
+`GET .../bundles/{id}/insights` (bundle descriptors, diagnostics, unused tools,
+evidence-backed suggestions, base/candidate definitions, preview, diff), and
+`GET .../bundles/{id}/compare`; global telemetry routes accept
+`contract`/`revision`/`bundle` filters. Studio adds the bundle Insights panel
+with 1h/24h/7d window, summary cards, per-tool table, unused tools, v1-v2
+comparison, per-suggestion and apply-all actions into the composer, and shows
+contract/revision attribution in the existing observability event table.
+Tests: `packages/admin/tests/bundle-insights.test.ts`,
+`packages/storage/tests/storage.test.ts`,
+`packages/analytics/tests/{index,otlp}.test.ts`, and
+`packages/cli/tests/studio.test.ts` (live MCP call through local upstream).
+Docs/API/changeset updated.
+
 ---
 
 ## P2 — Hardening and completeness

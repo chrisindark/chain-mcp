@@ -113,6 +113,14 @@ export const ADMIN_INDEX_HTML = `<!doctype html>
           <button id="bundle-load-sources" type="button" class="secondary">Refresh source inventory</button>
           <button id="bundle-load-list" type="button" class="secondary">Load bundles</button>
           <button id="bundle-publish" type="button" class="primary">Publish bundle</button>
+          <label style="display:flex;align-items:center;gap:0.35rem;margin:0;">
+            <span class="hint" style="margin:0;">Insights window</span>
+            <select id="bundle-insights-window">
+              <option value="3600000">1 hour</option>
+              <option value="86400000">24 hours</option>
+              <option value="604800000">7 days</option>
+            </select>
+          </label>
           <span id="bundle-status" class="status" role="status" aria-live="polite"></span>
         </div>
         <div class="grid" style="margin-top:0.75rem;">
@@ -199,6 +207,7 @@ export const ADMIN_INDEX_HTML = `<!doctype html>
         <div id="bundle-list" class="tools-list">
           <p class="hint">Load bundles to inspect revisions and lifecycle actions.</p>
         </div>
+        <div id="bundle-insights" class="tools-list hidden" style="margin-top:1rem;"></div>
       </section>
 
       <section class="card" id="playground-section">
@@ -1239,6 +1248,8 @@ export const ADMIN_APP_JS = `(function () {
   var bundleSpecFileInput = document.getElementById("bundle-spec-file");
   var bundleSpecDiagnostics = document.getElementById("bundle-spec-diagnostics");
   var bundleSpecIntakeBtn = document.getElementById("bundle-spec-intake");
+  var bundleInsightsWindow = document.getElementById("bundle-insights-window");
+  var bundleInsightsEl = document.getElementById("bundle-insights");
   var bundleLoadSourcesBtn = document.getElementById("bundle-load-sources");
   var bundleLoadListBtn = document.getElementById("bundle-load-list");
   var bundlePublishBtn = document.getElementById("bundle-publish");
@@ -1933,6 +1944,244 @@ export const ADMIN_APP_JS = `(function () {
     setBundleStatus("Loaded bundle " + bundle.id + (revisionId ? " revision " + String(revisionId).slice(0, 16) : "") + " into composer as a new version", "ok");
   }
 
+  function bundleInsightsWindowMs() {
+    var raw = bundleInsightsWindow ? Number(bundleInsightsWindow.value) : 3600000;
+    return Number.isFinite(raw) && raw >= 1000 ? raw : 3600000;
+  }
+
+  function editableVisibleName(tool) {
+    var base = tool.name || tool.tool;
+    return tool.prefix ? tool.prefix + "__" + base : base;
+  }
+
+  function applySuggestionLocal(definition, suggestion) {
+    var next = JSON.parse(JSON.stringify(definition || { maxTools: 40, tools: [] }));
+    if (!Array.isArray(next.tools)) next.tools = [];
+    if (suggestion.kind === "remove_unused_tool") {
+      var remaining = next.tools.filter(function (tool) {
+        return editableVisibleName(tool) !== suggestion.toolName;
+      });
+      if (remaining.length > 0) next.tools = remaining;
+      return next;
+    }
+    if (!suggestion.apply) return next;
+    for (var i = 0; i < next.tools.length; i += 1) {
+      if (editableVisibleName(next.tools[i]) !== suggestion.toolName) continue;
+      if (suggestion.apply.action === "set_projection") {
+        next.tools[i].projection = suggestion.apply.projection;
+      } else if (suggestion.apply.action === "set_cache") {
+        next.tools[i].cache = { ttlSeconds: suggestion.apply.ttlSeconds };
+      }
+    }
+    return next;
+  }
+
+  function renderBundleInsights(bundle, insights, compare) {
+    if (!bundleInsightsEl) return;
+    bundleInsightsEl.textContent = "";
+    bundleInsightsEl.classList.remove("hidden");
+    var header = document.createElement("div");
+    header.className = "card-heading";
+    var title = document.createElement("h3");
+    title.style.margin = "0";
+    title.textContent = "Insights · " + bundle.id + " · revision " + String(insights.revisionId).slice(0, 16);
+    header.appendChild(title);
+    var headerActions = document.createElement("div");
+    headerActions.className = "actions";
+    headerActions.style.margin = "0";
+    if (insights.suggestions && insights.suggestions.length > 0) {
+      var applyAll = document.createElement("button");
+      applyAll.type = "button";
+      applyAll.className = "primary";
+      applyAll.textContent = "Load suggested next version into composer";
+      applyAll.addEventListener("click", function () {
+        loadBundleDefinitionIntoComposer(bundle, insights.candidateDefinition, insights.revisionId).then(function () {
+          setBundleStatus("Loaded " + insights.suggestions.length + " suggestion(s) into composer for " + bundle.id, "ok");
+        }).catch(function () {});
+      });
+      headerActions.appendChild(applyAll);
+    }
+    var closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "secondary";
+    closeBtn.textContent = "Close insights";
+    closeBtn.addEventListener("click", function () {
+      bundleInsightsEl.classList.add("hidden");
+      bundleInsightsEl.textContent = "";
+    });
+    headerActions.appendChild(closeBtn);
+    header.appendChild(headerActions);
+    bundleInsightsEl.appendChild(header);
+
+    var summary = insights.metrics.summary;
+    var meta = document.createElement("p");
+    meta.className = "hint";
+    meta.textContent = "Window " + new Date(insights.window.since).toLocaleString() + " → " + new Date(insights.window.until).toLocaleString() + " · " + insights.toolCount + " tool(s) · " + summary.totalRequests + " call(s)";
+    bundleInsightsEl.appendChild(meta);
+
+    var cards = document.createElement("div");
+    cards.className = "grid";
+    var metricPairs = [
+      ["Calls", summary.totalRequests],
+      ["Errors", summary.totalErrors],
+      ["Error rate", Math.round(summary.errorRate * 1000) / 10 + "%"],
+      ["P95 latency", summary.p95DurationMs + " ms"],
+      ["Tokens", summary.totalTokens],
+      ["Cache hit ratio", Math.round(summary.cacheHitRatio * 1000) / 10 + "%"]
+    ];
+    for (var c = 0; c < metricPairs.length; c += 1) {
+      var card = document.createElement("div");
+      card.className = "tool-item";
+      card.style.flexDirection = "column";
+      card.style.alignItems = "flex-start";
+      var label = document.createElement("span");
+      label.className = "hint";
+      label.style.margin = "0";
+      label.textContent = metricPairs[c][0];
+      var value = document.createElement("strong");
+      value.style.fontSize = "1.15rem";
+      value.textContent = String(metricPairs[c][1]);
+      card.appendChild(label);
+      card.appendChild(value);
+      cards.appendChild(card);
+    }
+    bundleInsightsEl.appendChild(cards);
+
+    if (insights.unusedTools && insights.unusedTools.length > 0) {
+      var unused = document.createElement("p");
+      unused.className = "hint";
+      unused.textContent = "Unused tools: " + insights.unusedTools.join(", ");
+      bundleInsightsEl.appendChild(unused);
+    }
+
+    if (compare && compare.fromRevisionId !== compare.toRevisionId) {
+      var compareBox = document.createElement("div");
+      compareBox.className = "tool-item";
+      compareBox.style.flexDirection = "column";
+      compareBox.style.alignItems = "stretch";
+      var compareTitle = document.createElement("strong");
+      compareTitle.textContent = "Revision comparison: " + String(compare.fromRevisionId).slice(0, 14) + " → " + String(compare.toRevisionId).slice(0, 14);
+      compareBox.appendChild(compareTitle);
+      var compareMeta = document.createElement("div");
+      compareMeta.className = "hint";
+      compareMeta.textContent = "Calls Δ " + compare.delta.requests + " · Errors Δ " + compare.delta.errors + " · Tokens Δ " + compare.delta.totalTokens + " · P95 ms Δ " + compare.delta.p95DurationMs + " · Cache hit Δ " + Math.round(compare.delta.cacheHitRatio * 1000) / 10 + "%";
+      compareBox.appendChild(compareMeta);
+      if (compare.byTool && compare.byTool.length > 0) {
+        for (var ci = 0; ci < compare.byTool.length; ci += 1) {
+          var deltaRow = document.createElement("div");
+          deltaRow.className = "hint";
+          deltaRow.style.margin = "0.15rem 0 0 0";
+          var d = compare.byTool[ci];
+          deltaRow.textContent = d.toolName + ": calls " + (d.from ? d.from.requests : 0) + " → " + (d.to ? d.to.requests : 0) + ", errors " + (d.from ? d.from.errors : 0) + " → " + (d.to ? d.to.errors : 0) + ", tokens " + (d.from ? d.from.tokens : 0) + " → " + (d.to ? d.to.tokens : 0);
+          compareBox.appendChild(deltaRow);
+        }
+      }
+      bundleInsightsEl.appendChild(compareBox);
+    }
+
+    var table = document.createElement("table");
+    table.className = "table";
+    var thead = document.createElement("thead");
+    var headRow = document.createElement("tr");
+    var headers = ["Tool", "Calls", "Errors", "Avg ms", "Tokens", "Cached", "Last used"];
+    for (var h = 0; h < headers.length; h += 1) {
+      var th = document.createElement("th");
+      th.textContent = headers[h];
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    var byTool = insights.metrics.byTool || [];
+    if (byTool.length === 0) {
+      var emptyRow = document.createElement("tr");
+      var emptyCell = document.createElement("td");
+      emptyCell.colSpan = headers.length;
+      emptyCell.className = "hint";
+      emptyCell.textContent = "No tool calls recorded in this window yet. Invoke the bundle MCP endpoint and refresh insights.";
+      emptyRow.appendChild(emptyCell);
+      tbody.appendChild(emptyRow);
+    }
+    for (var t = 0; t < byTool.length; t += 1) {
+      var tool = byTool[t];
+      var tr = document.createElement("tr");
+      var lastUsed = insights.lastUsedByTool && insights.lastUsedByTool[tool.toolName] ? new Date(insights.lastUsedByTool[tool.toolName]).toLocaleString() : "-";
+      var values = [tool.toolName, tool.requests, tool.errors, tool.avgDurationMs, tool.tokens, tool.cached, lastUsed];
+      for (var v = 0; v < values.length; v += 1) {
+        var td = document.createElement("td");
+        td.textContent = String(values[v]);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    bundleInsightsEl.appendChild(table);
+
+    var suggestionTitle = document.createElement("h3");
+    suggestionTitle.style.margin = "1rem 0 0.5rem 0";
+    suggestionTitle.style.fontSize = "0.9rem";
+    suggestionTitle.textContent = "Suggestions (" + ((insights.suggestions && insights.suggestions.length) || 0) + ")";
+    bundleInsightsEl.appendChild(suggestionTitle);
+
+    if (!insights.suggestions || insights.suggestions.length === 0) {
+      var noHints = document.createElement("p");
+      noHints.className = "hint";
+      noHints.textContent = "No optimization suggestions for this revision and window.";
+      bundleInsightsEl.appendChild(noHints);
+    } else {
+      for (var s = 0; s < insights.suggestions.length; s += 1) {
+        (function (suggestion) {
+          var row = document.createElement("div");
+          row.className = "tool-item";
+          row.style.flexDirection = "column";
+          row.style.alignItems = "stretch";
+          var rowHead = document.createElement("div");
+          rowHead.style.display = "flex";
+          rowHead.style.justifyContent = "space-between";
+          rowHead.style.alignItems = "center";
+          rowHead.style.gap = "0.5rem";
+          var rowTitle = document.createElement("strong");
+          rowTitle.textContent = suggestion.title;
+          rowHead.appendChild(rowTitle);
+          var actions = document.createElement("div");
+          actions.className = "actions";
+          actions.style.margin = "0";
+          var badge = document.createElement("span");
+          badge.className = "badge " + (suggestion.severity === "critical" ? "disabled" : suggestion.severity === "warning" ? "warn" : "");
+          badge.textContent = suggestion.severity;
+          actions.appendChild(badge);
+          if (suggestion.apply) {
+            var applyBtn = document.createElement("button");
+            applyBtn.type = "button";
+            applyBtn.className = "secondary";
+            applyBtn.textContent = "Apply in composer";
+            applyBtn.addEventListener("click", function () {
+              var single = applySuggestionLocal(insights.baseDefinition, suggestion);
+              loadBundleDefinitionIntoComposer(bundle, single, insights.revisionId).then(function () {
+                setBundleStatus("Applied suggestion '" + suggestion.title + "' in composer", "ok");
+              }).catch(function () {});
+            });
+            actions.appendChild(applyBtn);
+          }
+          rowHead.appendChild(actions);
+          row.appendChild(rowHead);
+          var message = document.createElement("div");
+          message.className = "hint";
+          message.style.margin = "0.25rem 0 0 0";
+          message.textContent = suggestion.message;
+          row.appendChild(message);
+          var evidence = document.createElement("pre");
+          evidence.className = "code-block";
+          evidence.style.margin = "0.35rem 0 0 0";
+          evidence.style.maxHeight = "120px";
+          evidence.textContent = JSON.stringify(suggestion.evidence || {}, null, 2);
+          row.appendChild(evidence);
+          bundleInsightsEl.appendChild(row);
+        })(insights.suggestions[s]);
+      }
+    }
+  }
+
   async function loadBundles() {
     syncBundleTenant();
     var result = await request("GET", tenantScopedPath("/bundles"));
@@ -2041,6 +2290,19 @@ export const ADMIN_APP_JS = `(function () {
             await loadBundleDefinitionIntoComposer(bundle, res.payload.definition, revisionSelect.value);
             setBundleStatus("Loaded upgraded source pins into composer for " + bundle.id, "ok");
           }
+        });
+        addAction("Insights", async function () {
+          var windowMs = bundleInsightsWindowMs();
+          var revisionId = revisionSelect.value;
+          var insightsRes = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/insights?revision=" + encodeURIComponent(revisionId) + "&windowMs=" + windowMs));
+          show("Bundle insights", insightsRes);
+          if (!insightsRes.ok) {
+            setBundleStatus("Insights failed: " + ((insightsRes.payload && insightsRes.payload.error && insightsRes.payload.error.message) || ("HTTP " + insightsRes.status)), "error");
+            return;
+          }
+          var compareRes = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/compare?to=" + encodeURIComponent(revisionId) + "&windowMs=" + windowMs));
+          renderBundleInsights(bundle, insightsRes.payload, compareRes.ok ? compareRes.payload : null);
+          setBundleStatus("Insights loaded for " + bundle.id + " · " + insightsRes.payload.metrics.summary.totalRequests + " call(s) in window", "ok");
         });
         addAction("Connect MCP", async function () {
           var res = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/connect"));
@@ -2775,6 +3037,13 @@ export const ADMIN_APP_JS = `(function () {
           var tdTool = document.createElement("td");
           tdTool.className = "tool-name";
           tdTool.textContent = ev.toolName || "-";
+          if (ev.contractName) {
+            var contractHint = document.createElement("div");
+            contractHint.className = "hint";
+            contractHint.style.margin = "0";
+            contractHint.textContent = ev.contractName + (ev.contractRevision ? " @ " + String(ev.contractRevision).slice(0, 14) : "");
+            tdTool.appendChild(contractHint);
+          }
           tr.appendChild(tdTool);
 
           var tdStatus = document.createElement("td");

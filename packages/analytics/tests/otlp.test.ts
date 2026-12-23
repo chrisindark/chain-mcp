@@ -126,6 +126,14 @@ describe("OTLP Ingestion Sink & Span-to-Metric Derivation", () => {
                         key: "principal.id",
                         value: { stringValue: "user-123" },
                       },
+                      {
+                        key: "contract.name",
+                        value: { stringValue: "bundle:core" },
+                      },
+                      {
+                        key: "contract.revision",
+                        value: { stringValue: "rev-bundle-1" },
+                      },
                       { key: "cache.outcome", value: { stringValue: "hit" } },
                     ],
                     status: { code: OtlpStatusCode.STATUS_CODE_OK },
@@ -150,12 +158,17 @@ describe("OTLP Ingestion Sink & Span-to-Metric Derivation", () => {
       expect(runtime.durationMs).toBe(45);
       expect(runtime.outcome).toBe("success");
       expect(runtime.cacheOutcome).toBe("hit");
+      expect(runtime.contractName).toBe("bundle:core");
+      expect(runtime.contractRevision).toBe("rev-bundle-1");
 
       expect(result.telemetryEvents).toHaveLength(1);
       const telem = result.telemetryEvents[0]!;
       expect(telem.id).toBe("00f067aa0ba902b7");
       expect(telem.toolName).toBe("query_database");
       expect(telem.tenantId).toBe("tenant-acme");
+      expect(telem.contractName).toBe("bundle:core");
+      expect(telem.contractRevision).toBe("rev-bundle-1");
+      expect(telem.bundleId).toBe("core");
       expect(telem.durationMs).toBe(45);
       expect(telem.cached).toBe(true);
       expect(telem.isError).toBe(false);

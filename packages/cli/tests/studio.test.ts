@@ -1,4 +1,4 @@
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -336,6 +336,223 @@ storage:
     expect(await inactiveTest.json()).toMatchObject({
       error: { code: "ADMIN_BUNDLE_NOT_ACTIVE" },
     });
+  });
+
+  it("records live MCP bundle metrics by revision and serves next-version insights", async () => {
+    const upstream = createServer((req, res) => {
+      if (req.url?.startsWith("/users")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([
+            {
+              id: "u1",
+              name: "Ada",
+              email: "ada@example.com",
+              debug: "trace payload",
+            },
+          ]),
+        );
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+    });
+    await new Promise<void>((resolve) =>
+      upstream.listen(0, "127.0.0.1", resolve),
+    );
+    const address = upstream.address();
+    if (address === null || typeof address === "string") {
+      upstream.close();
+      throw new Error("Upstream test server did not bind a port");
+    }
+    const upstreamUrl = `http://127.0.0.1:${address.port}`;
+
+    const studio = await studioCommand({
+      port: 0,
+      host: "127.0.0.1",
+    });
+    activeStudios.push(studio);
+    expect(studio.ok).toBe(true);
+    const headers = {
+      authorization: `Bearer ${studio.token}`,
+      "content-type": "application/json",
+    };
+    try {
+      const spec = JSON.stringify({
+        openapi: "3.0.3",
+        info: { title: "Users API", version: "1.0.0" },
+        paths: {
+          "/users": {
+            get: {
+              operationId: "listUsers",
+              summary: "List users",
+              responses: { "200": { description: "Users" } },
+            },
+          },
+          "/users/{userId}": {
+            get: {
+              operationId: "getUser",
+              summary: "Get one user",
+              parameters: [
+                {
+                  name: "userId",
+                  in: "path",
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { "200": { description: "User" } },
+            },
+          },
+        },
+      });
+      const intake = await fetch(`${studio.url}/api/v1/tenants/default/specs`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          contract: "users",
+          content: spec,
+          baseUrl: upstreamUrl,
+          allowInsecureHttp: true,
+          activate: true,
+        }),
+      });
+      expect(intake.status).toBe(201);
+      const intakeBody = (await intake.json()) as { revisionId: string };
+
+      const publish = await fetch(
+        `${studio.url}/api/v1/tenants/default/bundles`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            id: "core",
+            tools: [
+              {
+                contract: "users",
+                tool: "listUsers",
+                revisionId: intakeBody.revisionId,
+                prefix: "users",
+              },
+              {
+                contract: "users",
+                tool: "getUser",
+                revisionId: intakeBody.revisionId,
+                prefix: "users",
+              },
+            ],
+          }),
+        },
+      );
+      expect(publish.status).toBe(201);
+      const publishBody = (await publish.json()) as {
+        activeRevisionId: string;
+      };
+      const bundleRevisionId = publishBody.activeRevisionId;
+
+      const mcpUrl = `${studio.url}/mcp/default/core`;
+      const client = new Client({
+        name: "studio-metrics-client",
+        version: "1.0.0",
+      });
+      const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+        requestInit: {
+          headers: { Authorization: `Bearer ${studio.token}` },
+        },
+      });
+      try {
+        await client.connect(transport);
+        const callResult = await client.callTool({
+          name: "users__listUsers",
+          arguments: {},
+        });
+        expect(JSON.stringify(callResult)).toContain("Ada");
+      } finally {
+        await client.close();
+      }
+
+      let metricsBody:
+        | {
+            revisionId: string;
+            summary: { totalRequests: number; totalTokens: number };
+            byTool: Array<{
+              toolName: string;
+              requests: number;
+              tokens: number;
+            }>;
+            unusedTools: string[];
+          }
+        | undefined;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const metricsRes = await fetch(
+          `${studio.url}/api/v1/tenants/default/bundles/core/metrics?windowMs=3600000`,
+          { headers: { authorization: `Bearer ${studio.token}` } },
+        );
+        expect(metricsRes.status).toBe(200);
+        const candidate = (await metricsRes.json()) as typeof metricsBody;
+        if (candidate && candidate.summary.totalRequests > 0) {
+          metricsBody = candidate;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(metricsBody).toMatchObject({
+        revisionId: bundleRevisionId,
+        summary: { totalRequests: 1 },
+        byTool: [
+          expect.objectContaining({
+            toolName: "users__listUsers",
+            requests: 1,
+          }),
+        ],
+        unusedTools: ["users__getUser"],
+      });
+      expect(metricsBody?.summary.totalTokens).toBeGreaterThan(0);
+
+      const eventsRes = await fetch(
+        `${studio.url}/api/v1/tenants/default/bundles/core/telemetry?revision=${encodeURIComponent(bundleRevisionId)}`,
+        { headers: { authorization: `Bearer ${studio.token}` } },
+      );
+      expect(eventsRes.status).toBe(200);
+      expect(await eventsRes.json()).toMatchObject({
+        count: 1,
+        events: [
+          expect.objectContaining({
+            toolName: "users__listUsers",
+            contractName: "bundle:core",
+            contractRevision: bundleRevisionId,
+            bundleId: "core",
+          }),
+        ],
+      });
+
+      const insightsRes = await fetch(
+        `${studio.url}/api/v1/tenants/default/bundles/core/insights?windowMs=3600000`,
+        { headers: { authorization: `Bearer ${studio.token}` } },
+      );
+      expect(insightsRes.status).toBe(200);
+      const insights = (await insightsRes.json()) as {
+        revisionId: string;
+        unusedTools: string[];
+        suggestions: Array<{ kind: string; toolName: string }>;
+        candidateDefinition: { tools: Array<{ tool: string }> };
+      };
+      expect(insights.revisionId).toBe(bundleRevisionId);
+      expect(insights.unusedTools).toEqual(["users__getUser"]);
+      expect(insights.suggestions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "remove_unused_tool",
+            toolName: "users__getUser",
+          }),
+        ]),
+      );
+      expect(
+        insights.candidateDefinition.tools.map((tool) => tool.tool),
+      ).toEqual(["listUsers"]);
+    } finally {
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
   });
 
   it("persists uploaded sources and bundles across Studio restarts with SQLite", async () => {

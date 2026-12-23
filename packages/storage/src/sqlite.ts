@@ -327,14 +327,17 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
 
   public async push(event: TelemetryEvent): Promise<void> {
     const stmt = this.db.prepare(`
-      INSERT INTO chainmcp_telemetry (id, timestamp, tenant_id, tool_name, duration_ms, is_error, error_code, cached, token_count, metadata)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO chainmcp_telemetry (id, timestamp, tenant_id, tool_name, contract_name, contract_revision, bundle_id, duration_ms, is_error, error_code, cached, token_count, metadata)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       event.id,
       event.timestamp,
       event.tenantId ?? null,
       event.toolName ?? null,
+      event.contractName ?? null,
+      event.contractRevision ?? null,
+      event.bundleId ?? null,
       event.durationMs ?? null,
       event.isError ? 1 : 0,
       event.errorCode ?? null,
@@ -352,8 +355,8 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
     this.db.exec("BEGIN TRANSACTION;");
     try {
       const stmt = this.db.prepare(`
-        INSERT INTO chainmcp_telemetry (id, timestamp, tenant_id, tool_name, duration_ms, is_error, error_code, cached, token_count, metadata)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO chainmcp_telemetry (id, timestamp, tenant_id, tool_name, contract_name, contract_revision, bundle_id, duration_ms, is_error, error_code, cached, token_count, metadata)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const event of events) {
         stmt.run(
@@ -361,6 +364,9 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
           event.timestamp,
           event.tenantId ?? null,
           event.toolName ?? null,
+          event.contractName ?? null,
+          event.contractRevision ?? null,
+          event.bundleId ?? null,
           event.durationMs ?? null,
           event.isError ? 1 : 0,
           event.errorCode ?? null,
@@ -404,6 +410,18 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
       sql += " AND tool_name = ?";
       params.push(options.toolName);
     }
+    if (options?.contractName) {
+      sql += " AND contract_name = ?";
+      params.push(options.contractName);
+    }
+    if (options?.contractRevision) {
+      sql += " AND contract_revision = ?";
+      params.push(options.contractRevision);
+    }
+    if (options?.bundleId) {
+      sql += " AND bundle_id = ?";
+      params.push(options.bundleId);
+    }
     if (options?.since !== undefined) {
       sql += " AND timestamp >= ?";
       params.push(options.since);
@@ -432,6 +450,9 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
       timestamp: number;
       tenant_id: string | null;
       tool_name: string | null;
+      contract_name: string | null;
+      contract_revision: string | null;
+      bundle_id: string | null;
       duration_ms: number | null;
       is_error: number;
       error_code: string | null;
@@ -445,6 +466,9 @@ export class SqliteTelemetryRingBuffer implements TelemetryRingBuffer {
       timestamp: r.timestamp,
       tenantId: r.tenant_id ?? undefined,
       toolName: r.tool_name ?? undefined,
+      contractName: r.contract_name ?? undefined,
+      contractRevision: r.contract_revision ?? undefined,
+      bundleId: r.bundle_id ?? undefined,
       durationMs: r.duration_ms ?? undefined,
       isError: r.is_error === 1,
       errorCode: r.error_code ?? undefined,
@@ -532,6 +556,9 @@ export class SqliteStorageDriver implements StorageDriver {
           timestamp INTEGER NOT NULL,
           tenant_id TEXT,
           tool_name TEXT,
+          contract_name TEXT,
+          contract_revision TEXT,
+          bundle_id TEXT,
           duration_ms REAL,
           is_error INTEGER NOT NULL DEFAULT 0,
           error_code TEXT,
@@ -542,6 +569,7 @@ export class SqliteStorageDriver implements StorageDriver {
         CREATE INDEX IF NOT EXISTS idx_chainmcp_telemetry_ts ON chainmcp_telemetry (timestamp);
         CREATE INDEX IF NOT EXISTS idx_chainmcp_telemetry_tenant ON chainmcp_telemetry (tenant_id);
       `);
+      this.ensureSqliteTelemetryColumns();
 
       this.isConnected = true;
     } catch (err) {
@@ -551,6 +579,36 @@ export class SqliteStorageDriver implements StorageDriver {
         { cause: err },
       );
     }
+  }
+
+  private ensureSqliteTelemetryColumns(): void {
+    if (!this.db) return;
+    const rows = this.db
+      .prepare("PRAGMA table_info(chainmcp_telemetry)")
+      .all() as Array<{ name?: unknown }>;
+    const columns = new Set(
+      rows
+        .map((row) => row.name)
+        .filter((name): name is string => typeof name === "string"),
+    );
+    const additions: Array<[string, string]> = [
+      ["contract_name", "TEXT"],
+      ["contract_revision", "TEXT"],
+      ["bundle_id", "TEXT"],
+    ];
+    for (const [name, type] of additions) {
+      if (!columns.has(name)) {
+        this.db.exec(
+          `ALTER TABLE chainmcp_telemetry ADD COLUMN ${name} ${type}`,
+        );
+      }
+    }
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_chainmcp_telemetry_contract ON chainmcp_telemetry (contract_name, contract_revision, timestamp)",
+    );
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_chainmcp_telemetry_bundle ON chainmcp_telemetry (bundle_id, timestamp)",
+    );
   }
 
   public async close(): Promise<void> {

@@ -135,6 +135,10 @@ are fixed per code and never include store paths or record contents.
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/diff`                          | Preview diff of a candidate selection against the active rev                                                    |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/refresh-pins`                  | Preview latest active source pins + refreshed definition                                                        |
 | GET    | `/api/v1/tenants/{tenant}/bundles/{id}/revisions/{revision}`          | One bundle revision with its editable definition                                                                |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/metrics`                       | Bundle/revision metrics (`revision`, `windowMs`, `since`, `until`, `tool`)                                      |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/telemetry`                     | Bundle/revision-filtered telemetry events                                                                       |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/insights`                      | Diagnostics, unused tools, suggestions, base/candidate definitions                                              |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/compare`                       | Revision-vs-revision summary, deltas, and per-tool comparison                                                   |
 | GET    | `/api/v1/tenants/{tenant}/sources`                                    | Persisted spec sources and revision summaries                                                                   |
 | POST   | `/api/v1/tenants/{tenant}/sources`                                    | Alias for `POST .../specs`                                                                                      |
 | GET    | `/api/v1/tenants/{tenant}/sources/{contract}`                         | Source detail with selected revision tools (`?revision=`)                                                       |
@@ -168,6 +172,32 @@ when the source contract's active (or latest) revision differs from the bundle's
 pinned revision. Every entry in `revisions` carries its own editable
 `definition` and `maxTools`, so a saved bundle can be loaded into the composer
 as a new version.
+
+### Bundle metrics and next-version insights
+
+Telemetry events now carry `contractName`, `contractRevision`, and a derived
+`bundleId`; the global `/api/v1/telemetry` and `/api/v1/telemetry/metrics`
+routes accept `contract`, `revision`, and `bundle` query filters. Storage adds
+these columns through additive migrations (SQLite column ensure + PostgreSQL
+migration v2) and indexes them; legacy rows remain queryable with undefined
+attribution.
+
+`GET .../bundles/{id}/metrics` defaults to the active bundle revision (or
+`revision=all`), returns summary/by-tool/time-series metrics from
+`computeTelemetryMetrics`, lists active-revision tools with zero calls in
+`unusedTools`, and reports `lastUsedByTool`. `GET .../telemetry` returns
+redacted events for the selected revision/window/status with pagination.
+`GET .../bundles/{id}/insights` builds descriptors from the selected revision's
+bundled tools (using the source revision operation methods, conservatively
+treating unknown methods as mutations), runs
+`analyzeTelemetryDiagnostics`, adds `remove_unused_tool` suggestions, and maps
+projection/cache/timeout/error hints to suggestions with evidence and optional
+`apply` actions. It returns `baseDefinition`, a `candidateDefinition` with
+applicable suggestions applied, `candidatePreview`, and `diff` against the
+selected revision — advisory only, never an automatic publish.
+`GET .../bundles/{id}/compare?from=&to=` returns per-revision summaries,
+summary deltas, and per-tool comparisons (from/to/delta). All routes enforce
+tenant scope; missing bundles/revisions fail closed.
 
 ### Bundle MCP serving
 

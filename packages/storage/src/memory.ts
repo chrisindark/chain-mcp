@@ -269,6 +269,17 @@ export class MemoryTelemetryRingBuffer implements TelemetryRingBuffer {
     if (options?.toolName) {
       result = result.filter((e) => e.toolName === options.toolName);
     }
+    if (options?.contractName) {
+      result = result.filter((e) => e.contractName === options.contractName);
+    }
+    if (options?.contractRevision) {
+      result = result.filter(
+        (e) => e.contractRevision === options.contractRevision,
+      );
+    }
+    if (options?.bundleId) {
+      result = result.filter((e) => e.bundleId === options.bundleId);
+    }
     if (options?.since !== undefined) {
       const since = options.since;
       result = result.filter((e) => e.timestamp >= since);

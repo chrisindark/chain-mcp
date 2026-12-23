@@ -1,3 +1,4 @@
+import type { DiagnosticReport } from "@chainmcp/analytics";
 import type {
   FieldSelection,
   Logger,
@@ -887,11 +888,128 @@ export interface TelemetryMetricsResponse {
   readonly timeSeries: readonly TelemetryTimeBucket[];
 }
 
+export interface DeclarativeAdminBundleMetricsResponse {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly contractName: string;
+  readonly revisionId: string | "all" | null;
+  readonly activeRevisionId?: string | undefined;
+  readonly window: {
+    readonly since: number;
+    readonly until: number;
+  };
+  readonly summary: TelemetryMetricsSummary;
+  readonly byTool: readonly TelemetryToolMetrics[];
+  readonly timeSeries: readonly TelemetryTimeBucket[];
+  readonly unusedTools: readonly string[];
+  readonly lastUsedByTool: Readonly<Record<string, number>>;
+}
+
+export interface DeclarativeAdminBundleToolComparison {
+  readonly toolName: string;
+  readonly from: TelemetryToolMetrics | null;
+  readonly to: TelemetryToolMetrics | null;
+  readonly delta: {
+    readonly requests: number;
+    readonly errors: number;
+    readonly tokens: number;
+    readonly avgDurationMs: number;
+  };
+}
+
+export interface DeclarativeAdminBundleCompareResponse {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly contractName: string;
+  readonly fromRevisionId: string;
+  readonly toRevisionId: string;
+  readonly window: {
+    readonly since: number;
+    readonly until: number;
+  };
+  readonly from: {
+    readonly revisionId: string;
+    readonly toolCount: number;
+    readonly summary: TelemetryMetricsSummary;
+  };
+  readonly to: {
+    readonly revisionId: string;
+    readonly toolCount: number;
+    readonly summary: TelemetryMetricsSummary;
+  };
+  readonly delta: {
+    readonly requests: number;
+    readonly errors: number;
+    readonly errorRate: number;
+    readonly cached: number;
+    readonly cacheHitRatio: number;
+    readonly totalTokens: number;
+    readonly avgTokensPerRequest: number;
+    readonly avgDurationMs: number;
+    readonly p95DurationMs: number;
+  };
+  readonly byTool: readonly DeclarativeAdminBundleToolComparison[];
+}
+
+export interface DeclarativeAdminBundleSuggestion {
+  readonly id: string;
+  readonly kind:
+    | "remove_unused_tool"
+    | "configure_projection"
+    | "configure_cache"
+    | "configure_timeout"
+    | "review_errors";
+  readonly severity: "info" | "warning" | "critical";
+  readonly toolName: string;
+  readonly title: string;
+  readonly message: string;
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly apply?:
+    | { readonly action: "remove_tool" }
+    | {
+        readonly action: "set_projection";
+        readonly projection: FieldSelection;
+      }
+    | { readonly action: "set_cache"; readonly ttlSeconds: number }
+    | { readonly action: "set_timeout"; readonly timeoutMs: number }
+    | undefined;
+}
+
+export interface DeclarativeAdminBundleInsightsResponse {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly contractName: string;
+  readonly revisionId: string;
+  readonly window: {
+    readonly since: number;
+    readonly until: number;
+  };
+  readonly toolCount: number;
+  readonly metrics: {
+    readonly summary: TelemetryMetricsSummary;
+    readonly byTool: readonly TelemetryToolMetrics[];
+    readonly timeSeries: readonly TelemetryTimeBucket[];
+  };
+  readonly unusedTools: readonly string[];
+  readonly diagnostics: DiagnosticReport;
+  readonly suggestions: readonly DeclarativeAdminBundleSuggestion[];
+  readonly baseDefinition: DeclarativeAdminBundleDefinition;
+  readonly candidateDefinition: DeclarativeAdminBundleDefinition;
+  readonly candidatePreview: DeclarativeAdminBundlePreview;
+  readonly diff: ProposalDiffReport;
+}
+
 export interface TelemetryEventResponse {
   readonly id: string;
   readonly timestamp: number;
   readonly tenantId?: string | undefined;
   readonly toolName?: string | undefined;
+  readonly contractName?: string | undefined;
+  readonly contractRevision?: string | undefined;
+  readonly bundleId?: string | undefined;
   readonly durationMs?: number | undefined;
   readonly isError?: boolean | undefined;
   readonly errorCode?: string | undefined;

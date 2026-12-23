@@ -128,6 +128,30 @@ bundles return `404 ADMIN_BUNDLE_UNKNOWN`. `POST
 /api/v1/tenants/{tenant}/bundles/{id}/mcp/test` lists tools through the same
 scoped runtime and reports whether the names match the bundle preview.
 
+### Bundle metrics and next versions
+
+Studio wires a `TelemetryRecordingSink` (from `@chainmcp/analytics`) into its
+gateway so tool calls made through bundle MCP endpoints are persisted once into
+the storage telemetry ring buffer with `contractName` (`bundle:<id>`),
+`contractRevision` (the bundle revision id), and `bundleId`. No tool inputs or
+outputs are copied; token counts and measurement metadata are recorded when the
+Studio tokenizer is configured (approximate by default, configured
+`tokenMetrics` when present). Memory storage keeps these events for the
+process lifetime; SQLite/PostgreSQL (and Supabase) persist them with additive
+schema migrations (`contract_name`, `contract_revision`, `bundle_id`).
+
+Bundle endpoints:
+`GET /api/v1/tenants/{tenant}/bundles/{id}/metrics?revision=<rev|all>&windowMs=...`
+returns summary, per-tool metrics, time buckets, unused tools, and last-used
+timestamps;
+`GET .../bundles/{id}/telemetry` returns filtered events;
+`GET .../bundles/{id}/insights` builds descriptors from the selected bundle
+revision, runs diagnostics, adds unused-tool suggestions, and returns a
+candidate editable definition plus preview/diff;
+`GET .../bundles/{id}/compare?from=<a>&to=<b>` returns per-revision summaries,
+deltas, and per-tool comparisons. Suggestions are advisory — Studio loads the
+candidate into the existing composer/proposal flow and never auto-publishes.
+
 The endpoint is bound to the same Host/Origin/auth protections as the console:
 it rejects missing or invalid bearer tokens with `401`, and it is intended for
 local Studio use. The zip-export / managed-hosting roadmap is tracked as P1-13
@@ -149,7 +173,13 @@ storage and `revisionRegistry.enabled: true`.
 - **Shield & OTel Observability** — request rate, cache hit ratio, error rates,
   p50/p95/p99 duration, token usage, recent invocations and OTLP spans, plus
   the automated optimization hints from `@chainmcp/analytics`. Secrets are
-  redacted before display.
+  redacted before display. Event rows show their contract and revision when
+  attributed.
+- **Bundle Insights** — per-bundle, per-revision metrics (calls, errors, P95
+  latency, tokens, cache hit ratio) over a selectable 1h/24h/7d window, unused
+  tool detection, v1-vs-v2 revision comparison, and evidence-backed next-version
+  suggestions (remove unused tools, apply projection/cache) that can be applied
+  one at a time or all at once into the composer before review and publish.
 - **Client Export Snippets** — copy-ready configuration for Claude Desktop,
   Cursor, and the Claude Code CLI, with credentials redacted and referenced
   environment variables listed as host setup steps.
@@ -172,33 +202,37 @@ storage and `revisionRegistry.enabled: true`.
 The console only calls the documented HTTP API, so the same operations are
 scriptable:
 
-| Method   | Route                                                                  | Purpose                                      |
-| -------- | ---------------------------------------------------------------------- | -------------------------------------------- |
-| GET      | `/api/v1/status`                                                       | Studio and storage status (unauthenticated)  |
-| GET      | `/api/v1/healthz`                                                      | Liveness (unauthenticated)                   |
-| GET      | `/api/v1/contracts`                                                    | Contracts visible to the token               |
-| GET      | `/api/v1/telemetry`, `/api/v1/telemetry/metrics`                       | Event query and aggregates                   |
-| GET      | `/api/v1/diagnostics`                                                  | Telemetry-driven optimization hints          |
-| GET      | `/api/v1/export/snippets`                                              | Client snippets with credentials redacted    |
-| GET      | `/api/v1/proposals`                                                    | Pending agent proposals                      |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                  | Tools, schemas, and active status            |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | One tool                                     |
-| PATCH    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | Enable or disable one tool                   |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}/test`      | Test-fire against upstream                   |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/curate`                 | Curate a tool set                            |
-| GET/POST | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals`              | List or create agent proposals               |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}`         | One proposal with its diff                   |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/approve` | Approve and publish the proposal             |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/reject`  | Reject the proposal                          |
-| GET      | `/api/v1/tenants/{tenant}/sources`                                     | Spec source catalogue with revisions         |
-| POST     | `/api/v1/tenants/{tenant}/sources`                                     | Alias for spec intake                        |
-| GET      | `/api/v1/tenants/{tenant}/sources/{contract}`                          | Source detail and selected revision tools    |
-| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/revisions/{id}/activate`  | Activate a source revision                   |
-| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/rollback`                 | Roll back a source revision (`revisionId`)   |
-| POST     | `/api/v1/tenants/{tenant}/specs`                                       | Create/update an OpenAPI source revision     |
-| GET/POST | `/api/v1/tenants/{tenant}/bundles/{id}/diff`                           | Diff bundle revisions or a candidate change  |
-| POST     | `/api/v1/tenants/{tenant}/bundles/{id}/refresh-pins`                   | Preview latest source pins                   |
-| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/revisions/{revision}`           | One bundle revision with editable definition |
+| Method   | Route                                                                  | Purpose                                          |
+| -------- | ---------------------------------------------------------------------- | ------------------------------------------------ |
+| GET      | `/api/v1/status`                                                       | Studio and storage status (unauthenticated)      |
+| GET      | `/api/v1/healthz`                                                      | Liveness (unauthenticated)                       |
+| GET      | `/api/v1/contracts`                                                    | Contracts visible to the token                   |
+| GET      | `/api/v1/telemetry`, `/api/v1/telemetry/metrics`                       | Event query and aggregates                       |
+| GET      | `/api/v1/diagnostics`                                                  | Telemetry-driven optimization hints              |
+| GET      | `/api/v1/export/snippets`                                              | Client snippets with credentials redacted        |
+| GET      | `/api/v1/proposals`                                                    | Pending agent proposals                          |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                  | Tools, schemas, and active status                |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | One tool                                         |
+| PATCH    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | Enable or disable one tool                       |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}/test`      | Test-fire against upstream                       |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/curate`                 | Curate a tool set                                |
+| GET/POST | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals`              | List or create agent proposals                   |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}`         | One proposal with its diff                       |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/approve` | Approve and publish the proposal                 |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/reject`  | Reject the proposal                              |
+| GET      | `/api/v1/tenants/{tenant}/sources`                                     | Spec source catalogue with revisions             |
+| POST     | `/api/v1/tenants/{tenant}/sources`                                     | Alias for spec intake                            |
+| GET      | `/api/v1/tenants/{tenant}/sources/{contract}`                          | Source detail and selected revision tools        |
+| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/revisions/{id}/activate`  | Activate a source revision                       |
+| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/rollback`                 | Roll back a source revision (`revisionId`)       |
+| POST     | `/api/v1/tenants/{tenant}/specs`                                       | Create/update an OpenAPI source revision         |
+| GET/POST | `/api/v1/tenants/{tenant}/bundles/{id}/diff`                           | Diff bundle revisions or a candidate change      |
+| POST     | `/api/v1/tenants/{tenant}/bundles/{id}/refresh-pins`                   | Preview latest source pins                       |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/revisions/{revision}`           | One bundle revision with editable definition     |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/metrics`                        | Bundle/revision metrics, unused tools, last used |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/telemetry`                      | Bundle/revision filtered telemetry events        |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/insights`                       | Diagnostics, suggestions, candidate definition   |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/compare`                        | Two-revision metrics comparison and deltas       |
 
 The descriptor routes (`validate`, `preview`, `publish`, `rollback`,
 `revisions`) and their request shapes are documented once in
