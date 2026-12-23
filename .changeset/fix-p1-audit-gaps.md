@@ -13,3 +13,4 @@ dependency, fix healthy `degradedReady` labeling on `/readyz`, resolve relative
 `--config` paths and generated tokenizer modules from the config directory, and
 emit stable error codes plus accurate `active` state from the gateway revision
 commands.
+Also refreshes transitive dev dependencies (`vite`, `es-toolkit`) to clear high/critical `pnpm audit` findings.
