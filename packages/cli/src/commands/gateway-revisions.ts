@@ -34,13 +34,24 @@ interface RevisionSummary {
   readonly tools: readonly string[];
 }
 
+class RevisionCommandError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RevisionCommandError";
+  }
+}
+
 function resolveTenant(
   options: GatewayRevisionCommandOptions,
   config: GatewayConfig,
 ): string {
   const tenantId = options.tenantId ?? config.tenant;
   if (!tenantId) {
-    throw new Error(
+    throw new RevisionCommandError(
+      "TENANT_REQUIRED",
       "Tenant required: pass --tenant <id> or set `tenant` in the gateway configuration.",
     );
   }
@@ -64,9 +75,16 @@ function summarize(
   };
 }
 
+function errorCodeOf(error: unknown): string | undefined {
+  if (error instanceof GatewayError) return error.code;
+  if (error instanceof RevisionCommandError) return error.code;
+  return undefined;
+}
+
 function formatError(error: unknown): string {
-  if (error instanceof GatewayError) {
-    return `${error.code}: ${error.message}`;
+  const code = errorCodeOf(error);
+  if (code !== undefined && error instanceof Error) {
+    return `${code}: ${error.message}`;
   }
   return error instanceof Error ? error.message : String(error);
 }
@@ -85,7 +103,8 @@ export async function gatewayRevisionCommand(
     const { config } = await loadGatewayConfig(configPath);
 
     if (!config.revisionRegistry.enabled) {
-      throw new Error(
+      throw new RevisionCommandError(
+        "REVISION_REGISTRY_DISABLED",
         "Gateway revision control requires `revisionRegistry.enabled: true` with content-addressed revision IDs.",
       );
     }
@@ -93,7 +112,8 @@ export async function gatewayRevisionCommand(
     const tenantId = resolveTenant(options, config);
     storage = createStorageDriverFromConfig(config.storage);
     if (!storage) {
-      throw new Error(
+      throw new GatewayError(
+        "REVISION_STORE_UNAVAILABLE",
         "Gateway revision control requires `storage.enabled: true` in the gateway configuration.",
       );
     }
@@ -138,10 +158,16 @@ export async function gatewayRevisionCommand(
     }
 
     if (!options.contract) {
-      throw new Error(`Gateway ${action} requires --contract <name>.`);
+      throw new RevisionCommandError(
+        "REVISION_ARGUMENT_REQUIRED",
+        `Gateway ${action} requires --contract <name>.`,
+      );
     }
     if (action !== "disable" && !options.revisionId) {
-      throw new Error(`Gateway ${action} requires --revision <revisionId>.`);
+      throw new RevisionCommandError(
+        "REVISION_ARGUMENT_REQUIRED",
+        `Gateway ${action} requires --revision <revisionId>.`,
+      );
     }
 
     if (action === "disable") {
@@ -149,10 +175,7 @@ export async function gatewayRevisionCommand(
         tenantId,
         contractName: options.contract,
       });
-      const summary = summarize(
-        disabled.revision,
-        disabled.revision.revisionId,
-      );
+      const summary = summarize(disabled.revision, undefined);
 
       if (options.json) {
         log(
@@ -220,12 +243,29 @@ export async function gatewayRevisionCommand(
     };
   } catch (error) {
     const message = formatError(error);
+    const errorCode = errorCodeOf(error);
     if (options.json) {
-      log(JSON.stringify({ ok: false, action, error: message }, null, 2));
+      log(
+        JSON.stringify(
+          {
+            ok: false,
+            action,
+            error: message,
+            ...(errorCode !== undefined ? { code: errorCode } : {}),
+          },
+          null,
+          2,
+        ),
+      );
     } else {
       errLog(`Gateway revision error: ${message}`);
     }
-    return { ok: false, action, error: message };
+    return {
+      ok: false,
+      action,
+      error: message,
+      ...(errorCode !== undefined ? { errorCode } : {}),
+    };
   } finally {
     await storage?.close();
   }

@@ -41,7 +41,8 @@ export function redactConfigSecrets<T = unknown>(input: T): T;
 `resolveConfigSecrets()` deep-copies the document, expands `${VAR}` /
 `${VAR:-default}` only in designated credential fields (inbound token and API-key
 record keys, `auth.inbound.jwt.secret`, static upstream credential values,
-OAuth `clientSecret`, `secretStore` keys, and Redis URLs/TLS keys), and returns
+OAuth `clientSecret`, `secretStore` keys, `storage.url`,
+`jsonNavigation.handles.secret`, and Redis URLs/TLS keys), and returns
 value-free provenance. It throws `SecretResolutionError` (`SECRET_UNRESOLVED`)
 when a variable is unset with no default or a reference is malformed.
 `redactConfigSecrets()` replaces every designated secret field with
@@ -50,13 +51,14 @@ when a variable is unset with no default or a reference is malformed.
 ```ts
 /**
  * Dependency checks for `serveHttp`'s `/readyz` probe.
- * `buildReadinessDeps(config, { rateLimiter, cacheStore })` emits one dep
- * per Redis-backed dependency: the rate limiter probes `eval("return 1")`,
- * the cache store probes a read of an absent key (proves liveness without
- * writing). A `fail-open` limiter is reported `degradedReady`, mirroring
- * the call path: an unreachable Redis keeps `/readyz` at 200 `degraded`,
- * while a `fail-closed` limiter or a cache outage returns 503. Probes are
- * bounded by a 500 ms timeout; error details are never mirrored.
+ * `buildReadinessDeps(config, { rateLimiter, cacheStore, storageDriver })`
+ * emits one dep per Redis-backed dependency (rate limiter `eval("return 1")`,
+ * cache read of an absent key) and one `storage` dep when storage is enabled
+ * and a driver is supplied (read-only `ping()`). A `fail-open` limiter is
+ * reported `degradedReady`, mirroring the call path: an unreachable Redis
+ * keeps `/readyz` at 200 `degraded`, while a `fail-closed` limiter, cache
+ * outage, or failed storage ping returns 503. Probes are bounded by a 500 ms
+ * timeout; error details are never mirrored.
  */
 export interface ReadinessDep {
   name: string;
@@ -69,6 +71,7 @@ export function buildReadinessDeps(
   options?: {
     rateLimiter?: RateLimiter | undefined;
     cacheStore?: CacheStore | undefined;
+    storageDriver?: StorageDriver | undefined;
   },
 ): ReadinessDep[];
 
@@ -142,7 +145,13 @@ export function createStorageDriverFromConfig(
 export function createHandleRegistryOptionsFromConfig(
   config: JsonNavigationConfig,
   storageDriver?: StorageDriver,
+  secret?: string,
 ): HandleRegistryOptions | undefined;
+
+export function loadHandleRegistryOptionsFromConfig(
+  config: JsonNavigationConfig,
+  storageDriver?: StorageDriver,
+): Promise<HandleRegistryOptions | undefined>;
 
 export interface TokenizerSelectionConfig {
   readonly enabled: boolean;

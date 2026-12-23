@@ -936,7 +936,7 @@ function createNodeRequestHandler(
           deps.push({
             name: dep.name,
             ok,
-            ...(dep.degradedReady ? { degraded: true } : {}),
+            ...(dep.degradedReady && !ok ? { degraded: true } : {}),
           });
         }
         const notReady = deps.some((d) => !d.ok && !d.degraded);

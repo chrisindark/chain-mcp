@@ -12,7 +12,7 @@ Before 1.0, breaking changes are permitted but must be documented prominently.
 
 ## Release status
 
-ChainMcp is **pre-1.0** (version `0.11.3` is the latest published release). Milestones 0–9 are implemented and verified, and
+ChainMcp is **pre-1.0** (see `package.json` and `CHANGELOG.md` for the current published release line). Milestones 0–9 are implemented and verified, and
 Milestone 10 tooling (supported-version matrix, SBOM, migration and rollback
 documentation, and the signed-release workflow) is in place, but no `1.0.0`
 artifact has been published. The project deliberately withholds 1.0 until the

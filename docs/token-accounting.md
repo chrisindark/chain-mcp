@@ -82,8 +82,9 @@ export function createTokenizer(config) {
 
 The loader fails startup when exact measurement has no source
 (`TOKENIZER_SOURCE_REQUIRED`), when the module cannot be imported or does not
-export a factory (`TOKENIZER_MODULE_INVALID`), or when the returned adapter is
-invalid (`TOKENIZER_INVALID`). An exact configuration also requires the adapter's
+export a factory (`TOKENIZER_MODULE_INVALID`), when a registered factory throws
+(`TOKENIZER_FACTORY_FAILED`), or when the returned adapter is invalid
+(`TOKENIZER_INVALID`). An exact configuration also requires the adapter's
 `id` to equal `tokenMetrics.modelId` and its `measurement` to be `"exact"`; an
 adapter that declares `"estimate"` is rejected rather than relabeled.
 

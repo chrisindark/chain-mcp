@@ -6,9 +6,9 @@ import {
   buildExecutorOptions,
   buildReadinessDeps,
   buildRuntimeOptions,
-  createHandleRegistryOptionsFromConfig,
   createNavigationLimitsFromConfig,
   createStorageDriverFromConfig,
+  loadHandleRegistryOptionsFromConfig,
   loadTokenizerFromConfig,
   logRateLimiterStartup,
   parseConfig,
@@ -28,14 +28,16 @@ import { validateCommand } from "./validate.js";
 export async function serveCommand(
   options: ServeOptions,
 ): Promise<ServeResult> {
+  const invocationCwd = options.cwd ?? process.cwd();
+  const resolvedConfigPath = options.config
+    ? resolve(invocationCwd, options.config)
+    : undefined;
   const cwd =
     options.cwd ??
-    (options.config
-      ? dirname(resolve(process.cwd(), options.config))
-      : process.cwd());
+    (resolvedConfigPath ? dirname(resolvedConfigPath) : invocationCwd);
 
   const validation = await validateCommand({
-    config: options.config,
+    config: resolvedConfigPath,
     spec: options.spec,
     allowHttp: options.allowHttp,
     requireContract: options.requireContract,
@@ -81,6 +83,7 @@ export async function serveCommand(
     )?.client,
   });
   let totalToolCount = 0;
+  let handleStorageDriver: ReturnType<typeof createStorageDriverFromConfig>;
 
   if (validation.contractKind === "code-first") {
     // 1. Load code-first tools
@@ -102,13 +105,13 @@ export async function serveCommand(
     // Register JSON navigation tools if enabled
     if (config.jsonNavigation.enabled) {
       const limits = createNavigationLimitsFromConfig(config.jsonNavigation);
-      const storageDriver = createStorageDriverFromConfig(config.storage);
-      if (storageDriver) {
-        await storageDriver.init();
+      handleStorageDriver = createStorageDriverFromConfig(config.storage);
+      if (handleStorageDriver) {
+        await handleStorageDriver.init();
       }
-      const handles = createHandleRegistryOptionsFromConfig(
+      const handles = await loadHandleRegistryOptionsFromConfig(
         config.jsonNavigation,
-        storageDriver,
+        handleStorageDriver,
       );
       const navTools = createJsonNavigationTools(limits, handles);
       for (const navTool of navTools) {
@@ -171,13 +174,13 @@ export async function serveCommand(
     // Register JSON navigation tools if enabled
     if (config.jsonNavigation.enabled) {
       const limits = createNavigationLimitsFromConfig(config.jsonNavigation);
-      const storageDriver = createStorageDriverFromConfig(config.storage);
-      if (storageDriver) {
-        await storageDriver.init();
+      handleStorageDriver = createStorageDriverFromConfig(config.storage);
+      if (handleStorageDriver) {
+        await handleStorageDriver.init();
       }
-      const handles = createHandleRegistryOptionsFromConfig(
+      const handles = await loadHandleRegistryOptionsFromConfig(
         config.jsonNavigation,
-        storageDriver,
+        handleStorageDriver,
       );
       const navTools = createJsonNavigationTools(limits, handles);
       for (const navTool of navTools) {
@@ -265,6 +268,7 @@ export async function serveCommand(
           deps: buildReadinessDeps(config, {
             rateLimiter: runtimeOptions.rateLimiter,
             cacheStore: runtimeOptions.cache?.store,
+            storageDriver: handleStorageDriver,
           }),
         },
         ...(options.signal !== undefined ? { signal: options.signal } : {}),

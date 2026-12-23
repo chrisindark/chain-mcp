@@ -359,10 +359,12 @@ Three probe endpoints are served on the HTTP server:
   reachability and follows the configured failure policy. With no
   dependencies configured it returns `200 {"status":"ready"}`. The CLI and
   generated servers wire Redis-backed dependencies automatically via
-  `buildReadinessDeps(config, { rateLimiter, cacheStore })`:
-  the rate limiter probes `eval("return 1")` and the cache store probes a
-  read of an absent key (both prove liveness without writing).
-  - A healthy deployment returns `200 {"status":"ready", "deps":[{"name":"rate-limiter","ok":true},{"name":"cache","ok":true}]}`.
+  `buildReadinessDeps(config, { rateLimiter, cacheStore, storageDriver })`:
+  the rate limiter probes `eval("return 1")`, the cache store probes a read of
+  an absent key (both prove liveness without writing), and an enabled storage
+  driver is probed with its read-only `ping()` (reported as the `storage`
+  dependency, including PostgreSQL).
+  - A healthy deployment returns `200 {"status":"ready", "deps":[{"name":"rate-limiter","ok":true},{"name":"cache","ok":true}]}` (plus `{"name":"storage","ok":true}` when storage is enabled).
   - A rate limiter with `rateLimit.failurePolicy: fail-open` that is
     unreachable keeps the probe at `200 {"status":"degraded", ...}`: the
     server keeps serving tools without rate limiting, exactly as the call

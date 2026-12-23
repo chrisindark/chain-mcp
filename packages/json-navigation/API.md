@@ -61,7 +61,7 @@ export interface HandleRegistryOptions {
   maxTotalBytes?: number; // default 8,000,000 across all documents
   ttlMs?: number; // default 600,000 (10 minutes)
   minBytes?: number; // default 0; below this, storeIfLarge returns null
-  secret?: string; // per-registry HMAC secret; random when omitted
+  secret?: string; // stable HMAC secret for cross-restart/cross-replica resolution; random per process when omitted
   now?: () => number;
 }
 

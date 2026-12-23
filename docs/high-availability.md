@@ -215,15 +215,17 @@ the default test run stay hermetic.
 ### Probes and shutdown
 
 - Liveness: `GET /health` or `GET /livez`.
-- Readiness: `GET /readyz` with Redis and Postgres checks wired through
-  `buildReadinessDeps`/`readiness.deps`. A `fail-closed` Redis outage reports
-  `503`; a `fail-open` limiter reports `200 degraded`.
+- Readiness: `GET /readyz` with Redis checks and the enabled storage driver's
+  `ping()` wired through `buildReadinessDeps`/`readiness.deps` (so PostgreSQL
+  outages report not ready when storage is enabled). A `fail-closed` Redis
+  outage reports `503`; a `fail-open` limiter reports `200 degraded`.
 - On `SIGTERM`, `serveHttp` stops admitting requests, drains in-flight calls for
   `server.shutdownTimeoutMs` (default 10 s), aborts `context.signal`, and closes
   the runtime, which flushes analytics and drains the config-created Redis
-  client. Persisted handles and telemetry are already durable in PostgreSQL;
-  in-memory contract revisions are not, so a replacement replica must publish
-  them at startup.
+  client. Persisted handles and telemetry are already durable in PostgreSQL and
+  resolve across replicas through the persisted handle secret; in-memory
+  contract revisions are not, so a replacement replica must publish them at
+  startup.
 
 ### Redis outage behavior
 
@@ -239,8 +241,9 @@ the default test run stay hermetic.
 
 - Storage operations reject; calls that need a handle, control-plane record, or
   telemetry write surface the storage error (telemetry is best-effort and does
-  not change tool results). Health and readiness checks should mark the replica
-  not ready.
+  not change tool results). With storage enabled, `GET /readyz` includes a
+  `storage` dependency that runs the driver's read-only `ping()` and marks the
+  replica not ready when it fails.
 - The schema is versioned. `init()` applies pending migrations from the
   append-only ledger in `chainmcp_schema_migrations`, holding a PostgreSQL
   advisory lock so replicas that start together serialize. Each migration and

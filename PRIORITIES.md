@@ -1,8 +1,8 @@
 # ChainMcp Priorities — Local-First Path to 1.0
 
-**Status:** pre-1.0 (`0.11.0`)
+**Status:** pre-1.0 (`0.11.x`)
 **Baseline:** `pnpm check` green (format, lint, build, typecheck, all workspace tests, SBOM, version sync).
-**Scope:** all workspace packages and capabilities. The 0.11.0 release is published to the public npm registry under the `@chainmcp` scope.
+**Scope:** all workspace packages and capabilities. Published releases are on the public npm registry under the `@chainmcp` scope.
 
 This file replaces the open items that were previously spread across `ROADMAP.md`, the remediation plan, and the risk register. `ROADMAP.md` remains the historical delivery record; this file is the active work queue.
 
@@ -374,6 +374,19 @@ Additive; inline-`json` callers are unaffected. The config schema uses
 plain properties (no `anyOf`), because `core/schema.ts` rejects the
 `anyOf` keyword.
 
+**Follow-up (2026-12-23):** audit fixes: added `jsonNavigation.handles.secret`
+(designated secret field) and async `loadHandleRegistryOptionsFromConfig`,
+which provisions and persists a random HMAC secret in the configured storage
+driver so handles resolve across restarts/replicas; replaced the time-only
+counter seed with a random seed (no same-second handle collisions); allowed the
+empty tenant scope in unpinned local servers so `json_create_handle` works with
+the default generated dev/stdio context; made async persistence failure roll
+back the in-memory entry and deduplicated concurrent storage warm-ups; clarified
+`minBytes` is programmatic-only (`json_create_handle` always stores). Tests in
+`packages/json-navigation/tests/handles.test.ts`,
+`packages/json-navigation/tests/handles-storage.test.ts`, and
+`packages/config/tests/{index,secrets}.test.ts`.
+
 ### P1-3 — Allow exact token measurement
 
 **Status: done (2026-11-05).** `tokenMetrics.tokenizer` now accepts `exact`.
@@ -393,6 +406,12 @@ mismatches, invalid modules, schema rejection, and CLI startup in
 `packages/config/tests/index.test.ts` and `packages/cli/tests/commands.test.ts`.
 Documented in `CONFIGURATION.md`, `docs/token-accounting.md`,
 `docs/limitations.md`, `packages/config/API.md`, and `packages/core/API.md`.
+
+**Follow-up (2026-12-23):** fixed `serveCommand` resolving a nested relative
+`--config` path twice, and the generated server now resolves relative
+`tokenMetrics.module` paths from the configuration file's directory. Added the
+missing `TOKENIZER_FACTORY_FAILED` documentation. Regression tests in
+`packages/cli/tests/commands.test.ts`.
 
 `packages/config/src/index.ts:435` only accepts `approximate` / `none`, so `output.maxTokens` enforcement is approximate in every CLI deployment, while `docs/token-accounting.md` implies otherwise.
 
@@ -453,6 +472,14 @@ the config-side probes (fail-closed, fail-open `degradedReady`, read-only
 cache probe, unreachable deps) are in `packages/config/tests/index.test.ts`.
 Documented in `docs/deployment.md` ("Liveness and Readiness Probes"),
 `packages/server/API.md`, and `packages/config/API.md`. Additive.
+
+**Follow-up (2026-12-23):** `buildReadinessDeps` now accepts `storageDriver`
+and emits a read-only `storage` dependency using the driver's `ping()` when
+storage is enabled; the CLI, gateway serve, and generated server pass the
+active driver (matching `docs/high-availability.md`'s Postgres readiness
+claim). `/readyz` no longer labels a healthy `degradedReady` dependency as
+degraded. Tests in `packages/config/tests/index.test.ts` and
+`packages/server/tests/http.test.ts`.
 
 ### P1-6 — Fix the local-clone quick start end to end
 
@@ -536,6 +563,13 @@ revision. The command never reads or writes tool handlers or credentials.
 Tests cover the shared store transition, the missing-pointer failure, and the
 CLI JSON path.
 
+**Follow-up (2026-12-23):** `disable` output now reports the disabled revision
+as `active: false` (the shared pointer is cleared), and revision-command
+failures carry stable codes in stderr and JSON (`REVISION_REGISTRY_DISABLED`,
+`TENANT_REQUIRED`, `REVISION_STORE_UNAVAILABLE`, `REVISION_ARGUMENT_REQUIRED`)
+alongside `REVISION_NOT_FOUND`/`REVISION_CONFLICT`/`INVALID_REVISION_STATE`/
+`CONTRACT_NOT_FOUND`. Tests in `packages/cli/tests/gateway-revisions.test.ts`.
+
 **Problem.** P1-7 taught operators to list, activate, and roll back a shared
 revision, but the registry can also be in a disabled state that only
 `DynamicGateway.disableContract` could create. An operator without an MCP client
@@ -591,6 +625,16 @@ Documented CLI commands and flags, `CHAINMCP_*` variables, config keys in
 other examples, npm scripts, and relative file paths were checked and resolve
 to real implementations. `pnpm docs:check` and `pnpm check` pass. Additive
 (docs only); no runtime behavior changes.
+
+**Follow-up (2026-12-23):** corrected version drift and remaining mismatches:
+README no longer hardcodes a stale published version (published packages track
+the repository; `npm view @chainmcp/cli version` is authoritative),
+`API_REFERENCE.md` lists every CLI command, and the handle/readiness,
+secret-reference, tokenizer error-code, and shared-handle statements in
+`CONFIGURATION.md`, `docs/json-navigation.md`, `docs/token-accounting.md`,
+`docs/limitations.md`, `docs/deployment.md`, and `docs/high-availability.md`
+match the code. `packages/cli/API.md` documents the revision command error
+codes.
 
 ---
 

@@ -95,6 +95,23 @@ const env = {
 };
 
 describe("resolveConfigSecrets", () => {
+  it("resolves jsonNavigation.handles.secret from the environment", () => {
+    const { config, sources } = resolveConfigSecrets(
+      {
+        jsonNavigation: {
+          handles: { secret: "${HANDLE_HMAC_SECRET}" },
+        },
+      },
+      { env: { HANDLE_HMAC_SECRET: "handle-hmac-value" } },
+    );
+    expect(
+      (config as { jsonNavigation: { handles: { secret: string } } })
+        .jsonNavigation.handles.secret,
+    ).toBe("handle-hmac-value");
+    expect(
+      sources.find((s) => s.field === "jsonNavigation.handles.secret"),
+    ).toMatchObject({ variables: ["HANDLE_HMAC_SECRET"], literal: false });
+  });
   it("resolves every designated credential field", () => {
     const { config, sources } = resolveConfigSecrets(secretConfig, { env });
     const auth = config.auth as {
@@ -379,6 +396,17 @@ describe("redactConfigSecrets", () => {
     expect(serialized).toContain("[REDACTED]");
     expect(serialized).toContain("[REDACTED:1]");
     expect(serialized).toContain("[REDACTED:2]");
+  });
+
+  it("redacts jsonNavigation.handles.secret", () => {
+    const redacted = redactConfigSecrets({
+      jsonNavigation: { handles: { secret: "handle-secret-value" } },
+    });
+    expect(JSON.stringify(redacted)).not.toContain("handle-secret-value");
+    expect(
+      (redacted as { jsonNavigation: { handles: { secret: string } } })
+        .jsonNavigation.handles.secret,
+    ).toBe("[REDACTED]");
   });
 
   it("redacts literal credentials as well", () => {
