@@ -1,5 +1,24 @@
 # @chainmcp/admin
 
+## 0.13.0
+
+### Minor Changes
+
+- 8cf2c69: Complete the curated tool-bundle workflow: bundle preview with exact declarations and configured-tokenizer cost, HITL bundle proposals with diff/savings and approve/reject (`rejected` revision status), bundle-scoped snippets and `eject --bundle`, meta-MCP bundle tools, and the Studio **Bundles** panel (spec file/paste/URL intake, source inventory with duplicate detection, composer controls, live preview, direct/proposal publishing, revision lifecycle, and export).
+
+### Patch Changes
+
+- Updated dependencies [8cf2c69]
+  - @chainmcp/gateway@0.13.0
+  - @chainmcp/analytics@0.13.0
+  - @chainmcp/auth@0.13.0
+  - @chainmcp/compiler@0.13.0
+  - @chainmcp/config@0.13.0
+  - @chainmcp/core@0.13.0
+  - @chainmcp/declarative@0.13.0
+  - @chainmcp/executor@0.13.0
+  - @chainmcp/storage@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes
