@@ -640,7 +640,7 @@ codes.
 
 ### P1-10 — Curated multi-spec tool bundles (server + Studio)
 
-**Status: in progress (2026-12-15).** [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
+**Status: done (2026-12-23).** [ADR 0038](docs/adr/0038-curated-tool-bundles.md)
 is accepted. Done: the bundle core in `@chainmcp/gateway`
 (`DynamicGateway.publishBundle`, `resolveBundleSelection`, `bundle:<id>`
 materialization, `maxTools` default 40, name-collision and empty/oversized/

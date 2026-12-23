@@ -37,10 +37,12 @@ import {
   bundleContractName,
   isBundleContractName,
   readBundleDefinition,
+  resolveBundleSelection,
   type BundleToolReference,
   type ContractDestinationPolicy,
   type ContractRevision,
   type DynamicGateway,
+  type ResolvedBundleSelection,
   GatewayError,
 } from "@chainmcp/gateway";
 
@@ -64,6 +66,8 @@ import {
   type DeclarativeAdminAuditEvent,
   type DeclarativeAdminAuditEventType,
   type DeclarativeAdminBundleDetail,
+  type DeclarativeAdminBundlePreview,
+  type DeclarativeAdminBundleProposalSummary,
   type DeclarativeAdminBundleRevisionSummary,
   type DeclarativeAdminBundleStatus,
   type DeclarativeAdminBundleSummary,
@@ -83,8 +87,15 @@ import {
   type TelemetryMetricsSummary,
   type TelemetryToolMetrics,
 } from "./types.js";
-import { computeProposalDiffAndSavings } from "./proposals.js";
-import { generateClientExportSnippets } from "./snippets.js";
+import {
+  computeBundleProposalDiffAndSavings,
+  computeProposalDiffAndSavings,
+  type BundleDiffTool,
+} from "./proposals.js";
+import {
+  generateClientExportSnippets,
+  type ClientSnippetsResponse,
+} from "./snippets.js";
 import { ADMIN_APP_CSS, ADMIN_APP_JS, ADMIN_INDEX_HTML } from "./ui.js";
 import { createMetaMcpTools, type MetaMcpToolsOptions } from "./agent-tools.js";
 
@@ -946,6 +957,476 @@ export class DeclarativeAdmin {
     };
   }
 
+  /** List curated bundles for a tenant. */
+  listBundles(tenantId: string): DeclarativeAdminBundleSummary[] {
+    return this.listBundleIds(tenantId)
+      .map((id) => this.describeBundle(tenantId, id))
+      .filter(
+        (bundle): bundle is DeclarativeAdminBundleDetail =>
+          bundle !== undefined,
+      )
+      .map((bundle) => ({
+        id: bundle.id,
+        tenantId: bundle.tenantId,
+        contractName: bundle.contractName,
+        status: bundle.status,
+        ...(bundle.activeRevisionId !== undefined
+          ? { activeRevisionId: bundle.activeRevisionId }
+          : {}),
+        latestRevisionId: bundle.latestRevisionId,
+        toolCount: bundle.toolCount,
+        tools: bundle.tools,
+        destination: bundle.destination,
+        requiredScopes: bundle.requiredScopes,
+      }));
+  }
+
+  /** Read one curated bundle with its revision history and pending proposals. */
+  getBundle(
+    tenantId: string,
+    bundleId: string,
+  ): DeclarativeAdminBundleDetail | undefined {
+    return this.describeBundle(tenantId, bundleId);
+  }
+
+  /** Preview the exact tools/list declaration and policy of a bundle selection. */
+  previewBundle(
+    tenantId: string,
+    input: {
+      readonly id: string;
+      readonly tools: readonly BundleToolReference[];
+      readonly maxTools?: number | undefined;
+    },
+  ): DeclarativeAdminBundlePreview {
+    let resolved: ResolvedBundleSelection;
+    try {
+      resolved = resolveBundleSelection(this.#gateway.getRegistry(), {
+        tenantId,
+        id: input.id,
+        tools: input.tools,
+        ...(input.maxTools !== undefined ? { maxTools: input.maxTools } : {}),
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const tools = resolved.tools.map((tool, index) => {
+      const entry = resolved.definition.tools[index]!;
+      return {
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        sourceContract: entry.contract,
+        sourceTool: entry.tool,
+        sourceRevisionId: entry.revisionId,
+        requiredScopes: [...(tool.operation.requiredScopes ?? [])],
+        ...(tool.output?.fields !== undefined
+          ? { projection: tool.output.fields }
+          : entry.projection !== undefined
+            ? { projection: entry.projection }
+            : {}),
+        ...(tool.cache !== undefined
+          ? { cache: tool.cache }
+          : entry.cache !== undefined
+            ? { cache: entry.cache }
+            : {}),
+      };
+    });
+    const estimatedDeclarationTokens = tools.reduce(
+      (total, tool) =>
+        total +
+        this.#tokenizer.count(
+          JSON.stringify({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          }),
+        ),
+      0,
+    );
+    return {
+      ok: true,
+      tenantId,
+      id: input.id,
+      contractName: resolved.contractName,
+      maxTools: resolved.definition.maxTools,
+      toolCount: tools.length,
+      tools,
+      destination: {
+        baseUrl: resolved.destinationPolicy.baseUrl,
+        allowedHosts: [...resolved.destinationPolicy.allowedHosts],
+      },
+      requiredScopes: [...resolved.requiredScopes],
+      sourceRevisionIds: [
+        ...new Set(resolved.definition.tools.map((entry) => entry.revisionId)),
+      ],
+      estimatedDeclarationTokens,
+      tokenizerId: this.#tokenizer.id,
+    };
+  }
+
+  /** Publish a bundle directly and record an audit event. */
+  async publishBundle(
+    tenantId: string,
+    input: {
+      readonly id: string;
+      readonly tools: readonly BundleToolReference[];
+      readonly maxTools?: number | undefined;
+      readonly autoActivate?: boolean | undefined;
+    },
+    options: { tokenId?: string | undefined; route?: string | undefined } = {},
+  ): Promise<DeclarativeAdminBundleDetail> {
+    let revision: ContractRevision;
+    try {
+      revision = await this.#gateway.publishBundle({ tenantId, ...input });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const bundle = this.requireBundle(tenantId, input.id);
+    await this.emitAudit({
+      type: "admin_bundle_publish",
+      timestamp: this.#now(),
+      route: options.route ?? "bundles",
+      tokenId: options.tokenId ?? "admin",
+      tenantId,
+      contractName: bundle.contractName,
+      gatewayRevisionId: revision.revisionId,
+      toolCount: revision.tools.length,
+    });
+    return bundle;
+  }
+
+  /** Snippets scoped to a bundle surface (server name and bundle metadata). */
+  async getBundleSnippets(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      transport?: "stdio" | "sse" | undefined;
+      sseUrl?: string | undefined;
+    } = {},
+  ): Promise<ClientSnippetsResponse & { readonly bundleId: string }> {
+    this.requireBundle(tenantId, bundleId);
+    const snippets = await generateClientExportSnippets({
+      serverName: `bundle-${bundleId}`,
+      configPath: this.#configPath,
+      configObject: this.#configObject,
+      transport: options.transport,
+      sseUrl: options.sseUrl,
+    });
+    return { ...snippets, bundleId };
+  }
+
+  /** List pending bundle proposals for one bundle or every bundle of a tenant. */
+  listBundleProposals(
+    tenantId: string,
+    bundleId?: string,
+  ): DeclarativeAdminBundleProposalSummary[] {
+    const registry = this.#gateway.getRegistry();
+    const ids =
+      bundleId !== undefined ? [bundleId] : this.listBundleIds(tenantId);
+    const proposals: DeclarativeAdminBundleProposalSummary[] = [];
+    for (const id of ids) {
+      const contractName = bundleContractName(id);
+      for (const revision of registry.listRevisions(tenantId, contractName)) {
+        if (revision.status !== "candidate") continue;
+        const proposal = readBundleProposalMetadata(revision);
+        if (!proposal) continue;
+        proposals.push(
+          toBundleProposalSummary(tenantId, id, revision, proposal),
+        );
+      }
+    }
+    return proposals;
+  }
+
+  /** Submit a bundle revision as a HITL proposal without activating it. */
+  async createBundleProposal(options: {
+    readonly tenantId: string;
+    readonly id: string;
+    readonly tools: readonly BundleToolReference[];
+    readonly maxTools?: number | undefined;
+    readonly proposedBy: string;
+    readonly proposalReason?: string | undefined;
+    readonly estimatedTokenSavings?: number | undefined;
+    readonly tokenId?: string | undefined;
+    readonly route?: string | undefined;
+  }): Promise<{
+    readonly proposal: DeclarativeAdminBundleProposalSummary;
+    readonly diff: ProposalDiffReport;
+  }> {
+    const registry = this.#gateway.getRegistry();
+    let resolved: ResolvedBundleSelection;
+    try {
+      resolved = resolveBundleSelection(registry, {
+        tenantId: options.tenantId,
+        id: options.id,
+        tools: options.tools,
+        ...(options.maxTools !== undefined
+          ? { maxTools: options.maxTools }
+          : {}),
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const active = registry.getActiveRevision(
+      options.tenantId,
+      resolved.contractName,
+    );
+    const previewDiff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(active),
+      bundleDiffToolsFromResolved(resolved),
+      {
+        activeRevisionId: active?.revisionId,
+        tenantId: options.tenantId,
+        bundleId: options.id,
+        contractName: resolved.contractName,
+      },
+    );
+    const estimatedTokenSavings =
+      options.estimatedTokenSavings ??
+      previewDiff.estimatedTotalTokensSavedPerCall;
+    const createdAt = this.#now();
+    const proposalMetadata = {
+      proposedBy: options.proposedBy,
+      createdAt,
+      ...(options.proposalReason !== undefined
+        ? { proposalReason: options.proposalReason }
+        : {}),
+      estimatedTokenSavings,
+    };
+
+    let revision: ContractRevision;
+    try {
+      revision = await this.#gateway.publishBundle({
+        tenantId: options.tenantId,
+        id: options.id,
+        tools: options.tools,
+        ...(options.maxTools !== undefined
+          ? { maxTools: options.maxTools }
+          : {}),
+        // Match resolveBundleSelection's default budget in the persisted record.
+        autoActivate: false,
+        metadata: { proposal: proposalMetadata },
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const stored = readBundleProposalMetadata(revision);
+    if (revision.status !== "candidate" || !stored) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_CONFLICT",
+        409,
+        `Bundle '${options.id}' already has an identical revision in status '${revision.status}'`,
+      );
+    }
+    const diff = this.computeBundleProposalDiffForRevision(
+      options.tenantId,
+      options.id,
+      revision,
+    );
+    await this.emitAudit({
+      type: "admin_bundle_proposal_created",
+      timestamp: createdAt,
+      route: options.route ?? `bundles/${options.id}/proposals`,
+      tokenId: options.tokenId ?? options.proposedBy,
+      tenantId: options.tenantId,
+      contractName: revision.contractName,
+      gatewayRevisionId: revision.revisionId,
+      toolCount: revision.tools.length,
+      reason: options.proposalReason ?? `proposal_by:${options.proposedBy}`,
+    });
+    return {
+      proposal: toBundleProposalSummary(
+        options.tenantId,
+        options.id,
+        revision,
+        stored,
+      ),
+      diff,
+    };
+  }
+
+  /** Read one pending bundle proposal and its diff against the active revision. */
+  getBundleProposalDiff(
+    tenantId: string,
+    bundleId: string,
+    revisionId: string,
+  ): {
+    readonly proposal: DeclarativeAdminBundleProposalSummary;
+    readonly diff: ProposalDiffReport;
+  } {
+    const revision = this.requireBundleProposal(tenantId, bundleId, revisionId);
+    const proposal = readBundleProposalMetadata(revision)!;
+    return {
+      proposal: toBundleProposalSummary(tenantId, bundleId, revision, proposal),
+      diff: this.computeBundleProposalDiffForRevision(
+        tenantId,
+        bundleId,
+        revision,
+      ),
+    };
+  }
+
+  /** Approve a pending bundle proposal and activate that revision. */
+  async approveBundleProposal(options: {
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly revisionId: string;
+    readonly reviewedBy: string;
+    readonly comment?: string | undefined;
+    readonly tokenId?: string | undefined;
+    readonly route?: string | undefined;
+  }): Promise<{
+    readonly ok: true;
+    readonly revisionId: string;
+    readonly status: "active";
+    readonly bundle: DeclarativeAdminBundleDetail;
+  }> {
+    const target = this.requireBundleProposal(
+      options.tenantId,
+      options.bundleId,
+      options.revisionId,
+    );
+    if (target.status !== "candidate") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_CONFLICT",
+        409,
+        `Bundle proposal '${options.revisionId}' is ${target.status}, not pending`,
+      );
+    }
+    const contractName = bundleContractName(options.bundleId);
+    let activated: ContractRevision;
+    try {
+      activated = await this.#gateway.activateRevision(
+        options.tenantId,
+        contractName,
+        options.revisionId,
+      );
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    await this.emitAudit({
+      type: "admin_bundle_proposal_approved",
+      timestamp: this.#now(),
+      route:
+        options.route ??
+        `bundles/${options.bundleId}/proposals/${options.revisionId}/approve`,
+      tokenId: options.tokenId ?? options.reviewedBy,
+      tenantId: options.tenantId,
+      contractName,
+      gatewayRevisionId: activated.revisionId,
+      toolCount: activated.tools.length,
+      reason: options.comment ?? `approved_by:${options.reviewedBy}`,
+    });
+    return {
+      ok: true,
+      revisionId: options.revisionId,
+      status: "active",
+      bundle: this.requireBundle(options.tenantId, options.bundleId),
+    };
+  }
+
+  /** Reject a pending bundle proposal. Active runtime state is untouched. */
+  async rejectBundleProposal(options: {
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly revisionId: string;
+    readonly reviewedBy: string;
+    readonly reason?: string | undefined;
+    readonly tokenId?: string | undefined;
+    readonly route?: string | undefined;
+  }): Promise<{
+    readonly ok: true;
+    readonly revisionId: string;
+    readonly status: "rejected";
+    readonly bundle: DeclarativeAdminBundleDetail | undefined;
+  }> {
+    const target = this.requireBundleProposal(
+      options.tenantId,
+      options.bundleId,
+      options.revisionId,
+    );
+    if (target.status !== "candidate") {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_CONFLICT",
+        409,
+        `Bundle proposal '${options.revisionId}' is ${target.status}, not pending`,
+      );
+    }
+    const contractName = bundleContractName(options.bundleId);
+    let rejected: ContractRevision;
+    try {
+      rejected = await this.#gateway.rejectRevision(
+        options.tenantId,
+        contractName,
+        options.revisionId,
+      );
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    await this.emitAudit({
+      type: "admin_bundle_proposal_rejected",
+      timestamp: this.#now(),
+      route:
+        options.route ??
+        `bundles/${options.bundleId}/proposals/${options.revisionId}/reject`,
+      tokenId: options.tokenId ?? options.reviewedBy,
+      tenantId: options.tenantId,
+      contractName,
+      gatewayRevisionId: rejected.revisionId,
+      toolCount: rejected.tools.length,
+      reason: options.reason ?? `rejected_by:${options.reviewedBy}`,
+    });
+    return {
+      ok: true,
+      revisionId: options.revisionId,
+      status: "rejected",
+      bundle: this.describeBundle(options.tenantId, options.bundleId),
+    };
+  }
+
+  private requireBundleProposal(
+    tenantId: string,
+    bundleId: string,
+    revisionId: string,
+  ): ContractRevision {
+    const contractName = bundleContractName(bundleId);
+    const revision = this.#gateway.getRegistry().getRevision(revisionId);
+    if (
+      !revision ||
+      revision.tenantId !== tenantId ||
+      revision.contractName !== contractName ||
+      !readBundleProposalMetadata(revision)
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Bundle proposal '${revisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    return revision;
+  }
+
+  private computeBundleProposalDiffForRevision(
+    tenantId: string,
+    bundleId: string,
+    revision: ContractRevision,
+  ): ProposalDiffReport {
+    const registry = this.#gateway.getRegistry();
+    const contractName = bundleContractName(bundleId);
+    const active = registry.getActiveRevision(tenantId, contractName);
+    return computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(active),
+      bundleDiffToolsFromRevision(revision),
+      {
+        proposalRevisionId: revision.revisionId,
+        activeRevisionId: active?.revisionId,
+        tenantId,
+        bundleId,
+        contractName,
+      },
+    );
+  }
+
   /** HTTP entry point. Never throws; failures become JSON error responses. */
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -1014,9 +1495,16 @@ export class DeclarativeAdmin {
           "GET /api/v1/tenants/{tenant}/bundles",
           "POST /api/v1/tenants/{tenant}/bundles",
           "GET /api/v1/tenants/{tenant}/bundles/{id}",
+          "POST /api/v1/tenants/{tenant}/bundles/preview",
           "POST /api/v1/tenants/{tenant}/bundles/{id}/activate",
           "POST /api/v1/tenants/{tenant}/bundles/{id}/rollback",
           "POST /api/v1/tenants/{tenant}/bundles/{id}/disable",
+          "GET /api/v1/tenants/{tenant}/bundles/{id}/snippets",
+          "GET /api/v1/tenants/{tenant}/bundles/{id}/proposals",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/proposals",
+          "GET /api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/approve",
+          "POST /api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/reject",
           "POST /api/v1/tenants/{tenant}/specs",
         ],
       });
@@ -1067,11 +1555,13 @@ export class DeclarativeAdmin {
       assertMethod(request, ["GET"]);
       const proposals: DeclarativeAdminStoredRevisionSummary[] = [];
       const contractFilter = url.searchParams.get("contract") ?? undefined;
+      const allowedTenants = new Set<string>();
       for (const binding of this.#bindings.values()) {
         if (
           principal.tenants === "*" ||
           principal.tenants.includes(binding.tenantId)
         ) {
+          allowedTenants.add(binding.tenantId);
           if (
             contractFilter !== undefined &&
             binding.contractName !== contractFilter
@@ -1084,7 +1574,23 @@ export class DeclarativeAdmin {
           proposals.push(...list.map(toStoredRevisionSummary));
         }
       }
-      return jsonResponse(200, { proposals, count: proposals.length });
+      const bundleProposals: DeclarativeAdminBundleProposalSummary[] = [];
+      for (const allowedTenant of allowedTenants) {
+        bundleProposals.push(
+          ...this.listBundleProposals(allowedTenant).filter(
+            (proposal) =>
+              contractFilter === undefined ||
+              proposal.contractName === contractFilter ||
+              proposal.bundleId === contractFilter,
+          ),
+        );
+      }
+      return jsonResponse(200, {
+        proposals,
+        count: proposals.length,
+        bundleProposals,
+        bundleProposalCount: bundleProposals.length,
+      });
     }
 
     if (
@@ -1286,10 +1792,18 @@ export class DeclarativeAdmin {
       const list = await this.readStore(() =>
         this.#store.listProposals(tenant, contract),
       );
+      const bundleProposals = this.listBundleProposals(tenant).filter(
+        (proposal) =>
+          contract === undefined ||
+          proposal.contractName === contract ||
+          proposal.bundleId === contract,
+      );
       return jsonResponse(200, {
         tenantId: tenant,
         proposals: list.map(toStoredRevisionSummary),
         count: list.length,
+        bundleProposals,
+        bundleProposalCount: bundleProposals.length,
       });
     }
 
@@ -1461,26 +1975,37 @@ export class DeclarativeAdmin {
             .catch(() => undefined);
 
           let tools: DeclarativeAdminToolSummary[];
+          const operationMeta = readToolOperationMeta(active?.metadata);
           if (activeRecord && activeRecord.descriptors.length > 0) {
-            tools = activeRecord.descriptors.map((desc) => ({
-              name: desc.name,
-              description: desc.description,
-              contractRevision: active?.revisionId ?? activeRecord.revisionId,
-              requiredScopes: desc.policy?.requiredScopes
-                ? [...desc.policy.requiredScopes]
-                : [],
-              inputSchema: desc.inputSchema,
-              enabled: desc.enabled !== false,
-            }));
+            tools = activeRecord.descriptors.map((desc) => {
+              const meta = operationMeta.get(desc.name);
+              return {
+                name: desc.name,
+                description: desc.description,
+                contractRevision: active?.revisionId ?? activeRecord.revisionId,
+                requiredScopes: desc.policy?.requiredScopes
+                  ? [...desc.policy.requiredScopes]
+                  : [],
+                inputSchema: desc.inputSchema,
+                enabled: desc.enabled !== false,
+                method: desc.request.method.toLowerCase() ?? meta?.method,
+                path: desc.request.path ?? meta?.path,
+              };
+            });
           } else {
-            tools = (active?.tools ?? []).map((tool) => ({
-              name: tool.name,
-              description: tool.description,
-              contractRevision: tool.contractRevision ?? "",
-              requiredScopes: [...(tool.operation.requiredScopes ?? [])],
-              inputSchema: tool.inputSchema,
-              enabled: true,
-            }));
+            tools = (active?.tools ?? []).map((tool) => {
+              const meta = operationMeta.get(tool.name);
+              return {
+                name: tool.name,
+                description: tool.description,
+                contractRevision: tool.contractRevision ?? "",
+                requiredScopes: [...(tool.operation.requiredScopes ?? [])],
+                inputSchema: tool.inputSchema,
+                enabled: true,
+                ...(meta?.method !== undefined ? { method: meta.method } : {}),
+                ...(meta?.path !== undefined ? { path: meta.path } : {}),
+              };
+            });
           }
           return jsonResponse(200, {
             tenantId,
@@ -1835,7 +2360,7 @@ export class DeclarativeAdmin {
 
   private async handleBundleRoutes(
     request: Request,
-    _url: URL,
+    url: URL,
     rest: readonly string[],
     tenantId: string,
     principal: DeclarativeAdminPrincipal,
@@ -1846,28 +2371,7 @@ export class DeclarativeAdmin {
     if (rest.length === 0) {
       assertMethod(request, ["GET", "POST"]);
       if (request.method === "GET") {
-        const bundles: DeclarativeAdminBundleSummary[] = this.listBundleIds(
-          tenantId,
-        )
-          .map((id) => this.describeBundle(tenantId, id))
-          .filter(
-            (bundle): bundle is DeclarativeAdminBundleDetail =>
-              bundle !== undefined,
-          )
-          .map((bundle) => ({
-            id: bundle.id,
-            tenantId: bundle.tenantId,
-            contractName: bundle.contractName,
-            status: bundle.status,
-            ...(bundle.activeRevisionId !== undefined
-              ? { activeRevisionId: bundle.activeRevisionId }
-              : {}),
-            latestRevisionId: bundle.latestRevisionId,
-            toolCount: bundle.toolCount,
-            tools: bundle.tools,
-            destination: bundle.destination,
-            requiredScopes: bundle.requiredScopes,
-          }));
+        const bundles = this.listBundles(tenantId);
         return jsonResponse(200, { bundles, count: bundles.length });
       }
       return await this.handleBundlePublish(
@@ -1876,6 +2380,15 @@ export class DeclarativeAdmin {
         principal,
         route,
       );
+    }
+
+    if (rest.length === 1 && rest[0] === "preview") {
+      assertMethod(request, ["POST"]);
+      const input = readBundlePublishInput(
+        await readJsonBody(request, this.#maxRequestBytes),
+      );
+      const preview = this.previewBundle(tenantId, input);
+      return jsonResponse(200, preview);
     }
 
     const bundleId = rest[0] ?? "";
@@ -1890,6 +2403,142 @@ export class DeclarativeAdmin {
         );
       }
       return jsonResponse(200, bundle);
+    }
+
+    if (rest.length === 2 && rest[1] === "snippets") {
+      assertMethod(request, ["GET"]);
+      const transportParam = url.searchParams.get("transport");
+      const transport =
+        transportParam === "sse" || transportParam === "stdio"
+          ? transportParam
+          : "stdio";
+      const sseUrl = url.searchParams.get("sseUrl") ?? undefined;
+      const snippets = await this.getBundleSnippets(tenantId, bundleId, {
+        transport,
+        sseUrl,
+      });
+      return jsonResponse(200, snippets);
+    }
+
+    if (rest.length === 2 && rest[1] === "proposals") {
+      if (request.method === "GET") {
+        const proposals = this.listBundleProposals(tenantId, bundleId);
+        return jsonResponse(200, {
+          tenantId,
+          bundleId,
+          proposals,
+          count: proposals.length,
+        });
+      }
+      assertMethod(request, ["POST"]);
+      const rawBody = await readJsonBody(request, this.#maxRequestBytes);
+      if (
+        typeof rawBody !== "object" ||
+        rawBody === null ||
+        Array.isArray(rawBody)
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "Request body must be a JSON object",
+        );
+      }
+      const bodyRecord = rawBody as Record<string, unknown>;
+      if (
+        bodyRecord.id !== undefined &&
+        (typeof bodyRecord.id !== "string" || bodyRecord.id !== bundleId)
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "Bundle proposal 'id' must match the bundle route",
+        );
+      }
+      const input = readBundlePublishInput({ ...bodyRecord, id: bundleId });
+      const proposedBy =
+        typeof bodyRecord.proposedBy === "string" &&
+        bodyRecord.proposedBy.trim().length > 0
+          ? bodyRecord.proposedBy
+          : principal.tokenId;
+      if (
+        bodyRecord.proposalReason !== undefined &&
+        typeof bodyRecord.proposalReason !== "string"
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "'proposalReason' must be a string",
+        );
+      }
+      if (
+        bodyRecord.estimatedTokenSavings !== undefined &&
+        typeof bodyRecord.estimatedTokenSavings !== "number"
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "'estimatedTokenSavings' must be a number",
+        );
+      }
+      const result = await this.createBundleProposal({
+        tenantId,
+        id: bundleId,
+        tools: input.tools,
+        ...(input.maxTools !== undefined ? { maxTools: input.maxTools } : {}),
+        proposedBy,
+        ...(typeof bodyRecord.proposalReason === "string"
+          ? { proposalReason: bodyRecord.proposalReason }
+          : {}),
+        ...(typeof bodyRecord.estimatedTokenSavings === "number"
+          ? { estimatedTokenSavings: bodyRecord.estimatedTokenSavings }
+          : {}),
+        tokenId: principal.tokenId,
+        route,
+      });
+      return jsonResponse(201, result);
+    }
+
+    if (rest.length === 3 && rest[1] === "proposals") {
+      assertMethod(request, ["GET"]);
+      const revisionId = rest[2] ?? "";
+      const result = this.getBundleProposalDiff(tenantId, bundleId, revisionId);
+      return jsonResponse(200, result);
+    }
+
+    if (
+      rest.length === 4 &&
+      rest[1] === "proposals" &&
+      (rest[3] === "approve" || rest[3] === "reject")
+    ) {
+      assertMethod(request, ["POST"]);
+      const revisionId = rest[2] ?? "";
+      const body = (await readJsonBody(request, this.#maxRequestBytes).catch(
+        () => ({}),
+      )) as { comment?: unknown; reason?: unknown };
+      if (rest[3] === "approve") {
+        const approved = await this.approveBundleProposal({
+          tenantId,
+          bundleId,
+          revisionId,
+          reviewedBy: principal.tokenId,
+          ...(typeof body.comment === "string"
+            ? { comment: body.comment }
+            : {}),
+          tokenId: principal.tokenId,
+          route,
+        });
+        return jsonResponse(200, approved);
+      }
+      const rejected = await this.rejectBundleProposal({
+        tenantId,
+        bundleId,
+        revisionId,
+        reviewedBy: principal.tokenId,
+        ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+        tokenId: principal.tokenId,
+        route,
+      });
+      return jsonResponse(200, rejected);
     }
 
     if (
@@ -1972,22 +2621,9 @@ export class DeclarativeAdmin {
     const input = readBundlePublishInput(
       await readJsonBody(request, this.#maxRequestBytes),
     );
-    let revision: ContractRevision;
-    try {
-      revision = await this.#gateway.publishBundle({ tenantId, ...input });
-    } catch (error) {
-      throw mapGatewayFailure(error);
-    }
-    const bundle = this.requireBundle(tenantId, input.id);
-    await this.emitAudit({
-      type: "admin_bundle_publish",
-      timestamp: this.#now(),
-      route,
+    const bundle = await this.publishBundle(tenantId, input, {
       tokenId: principal.tokenId,
-      tenantId,
-      contractName: bundle.contractName,
-      gatewayRevisionId: revision.revisionId,
-      toolCount: revision.tools.length,
+      route,
     });
     return jsonResponse(201, bundle);
   }
@@ -2055,6 +2691,7 @@ export class DeclarativeAdmin {
     const revisionSummaries: DeclarativeAdminBundleRevisionSummary[] =
       revisions.map((revision) => {
         const revisionDefinition = readBundleDefinition(revision);
+        const proposal = readBundleProposalMetadata(revision);
         return {
           revisionId: revision.revisionId,
           createdAt: revision.createdAt,
@@ -2073,13 +2710,67 @@ export class DeclarativeAdmin {
             allowedHosts: [...revision.destinationPolicy.allowedHosts],
           },
           requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
+          ...(proposal?.proposedBy !== undefined
+            ? { proposedBy: proposal.proposedBy }
+            : {}),
+          ...(proposal?.proposalReason !== undefined
+            ? { proposalReason: proposal.proposalReason }
+            : {}),
+          ...(proposal?.estimatedTokenSavings !== undefined
+            ? { estimatedTokenSavings: proposal.estimatedTokenSavings }
+            : {}),
         };
       });
+    const pendingProposals = revisions
+      .filter(
+        (revision) =>
+          revision.status === "candidate" &&
+          readBundleProposalMetadata(revision) !== undefined,
+      )
+      .map((revision) => ({
+        revisionId: revision.revisionId,
+        createdAt: readBundleProposalMetadata(revision)!.createdAt,
+        status: revision.status,
+        toolCount: revision.tools.length,
+        toolNames: revision.tools.map((tool) => tool.name),
+        sourceRevisionIds: [
+          ...new Set(
+            (readBundleDefinition(revision)?.tools ?? []).map(
+              (entry) => entry.revisionId,
+            ),
+          ),
+        ],
+        destination: {
+          baseUrl: revision.destinationPolicy.baseUrl,
+          allowedHosts: [...revision.destinationPolicy.allowedHosts],
+        },
+        requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
+        proposedBy: readBundleProposalMetadata(revision)!.proposedBy,
+        ...(readBundleProposalMetadata(revision)!.proposalReason !== undefined
+          ? {
+              proposalReason:
+                readBundleProposalMetadata(revision)!.proposalReason,
+            }
+          : {}),
+        ...(readBundleProposalMetadata(revision)!.estimatedTokenSavings !==
+        undefined
+          ? {
+              estimatedTokenSavings:
+                readBundleProposalMetadata(revision)!.estimatedTokenSavings,
+            }
+          : {}),
+      }));
+    const statusWithProposal: DeclarativeAdminBundleStatus =
+      pendingProposals.length > 0 && !active
+        ? "proposal"
+        : latest.status === "rejected" && !active
+          ? "rejected"
+          : status;
     return {
       id: bundleId,
       tenantId,
       contractName,
-      status,
+      status: statusWithProposal,
       ...(active ? { activeRevisionId: active.revisionId } : {}),
       latestRevisionId: latest.revisionId,
       toolCount: tools.length,
@@ -2090,6 +2781,7 @@ export class DeclarativeAdmin {
       },
       requiredScopes: [...(representative.authConfig?.requiredScopes ?? [])],
       revisions: revisionSummaries,
+      proposals: pendingProposals,
     };
   }
 
@@ -3766,6 +4458,197 @@ function readGatewayRevisionId(body: unknown): string {
     );
   }
   return revisionId;
+}
+
+interface BundleProposalMetadata {
+  readonly proposedBy: string;
+  readonly proposalReason?: string | undefined;
+  readonly createdAt: number;
+  readonly estimatedTokenSavings?: number | undefined;
+}
+
+function readBundleProposalMetadata(
+  revision: Pick<ContractRevision, "metadata">,
+): BundleProposalMetadata | undefined {
+  const raw = revision.metadata?.proposal;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record.proposedBy !== "string" || record.proposedBy.length === 0) {
+    return undefined;
+  }
+  if (
+    typeof record.createdAt !== "number" ||
+    !Number.isFinite(record.createdAt)
+  ) {
+    return undefined;
+  }
+  if (
+    record.proposalReason !== undefined &&
+    typeof record.proposalReason !== "string"
+  ) {
+    return undefined;
+  }
+  if (
+    record.estimatedTokenSavings !== undefined &&
+    typeof record.estimatedTokenSavings !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    proposedBy: record.proposedBy,
+    createdAt: record.createdAt,
+    ...(record.proposalReason !== undefined
+      ? { proposalReason: record.proposalReason }
+      : {}),
+    ...(record.estimatedTokenSavings !== undefined
+      ? { estimatedTokenSavings: record.estimatedTokenSavings }
+      : {}),
+  };
+}
+
+function bundleDiffToolsFromRevision(
+  revision: ContractRevision | undefined,
+): BundleDiffTool[] {
+  if (!revision) return [];
+  const definition = readBundleDefinition(revision);
+  return revision.tools.map((tool) => {
+    const entry = definition?.tools.find((item) => item.name === tool.name);
+    const projection = entry?.projection ?? tool.output?.fields;
+    const cache = entry?.cache ?? tool.cache;
+    return {
+      name: tool.name,
+      description: tool.description,
+      source: entry
+        ? `${entry.contract}.${entry.tool}@${entry.revisionId}`
+        : "",
+      ...(projection !== undefined ? { projection } : {}),
+      ...(cache !== undefined ? { cache } : {}),
+    };
+  });
+}
+
+function bundleDiffToolsFromResolved(
+  resolved: ResolvedBundleSelection,
+): BundleDiffTool[] {
+  return resolved.tools.map((tool, index) => {
+    const entry = resolved.definition.tools[index];
+    const projection = tool.output?.fields ?? entry?.projection;
+    const cache = tool.cache ?? entry?.cache;
+    return {
+      name: tool.name,
+      description: tool.description,
+      source: entry
+        ? `${entry.contract}.${entry.tool}@${entry.revisionId}`
+        : "",
+      ...(projection !== undefined ? { projection } : {}),
+      ...(cache !== undefined ? { cache } : {}),
+    };
+  });
+}
+
+function toBundleProposalSummary(
+  tenantId: string,
+  bundleId: string,
+  revision: ContractRevision,
+  proposal: BundleProposalMetadata,
+): DeclarativeAdminBundleProposalSummary {
+  const definition = readBundleDefinition(revision);
+  return {
+    revisionId: revision.revisionId,
+    bundleId,
+    tenantId,
+    contractName: revision.contractName,
+    createdAt: proposal.createdAt,
+    status: revision.status,
+    proposedBy: proposal.proposedBy,
+    ...(proposal.proposalReason !== undefined
+      ? { proposalReason: proposal.proposalReason }
+      : {}),
+    ...(proposal.estimatedTokenSavings !== undefined
+      ? { estimatedTokenSavings: proposal.estimatedTokenSavings }
+      : {}),
+    toolCount: revision.tools.length,
+    toolNames: revision.tools.map((tool) => tool.name),
+    sourceRevisionIds: [
+      ...new Set((definition?.tools ?? []).map((entry) => entry.revisionId)),
+    ],
+    destination: {
+      baseUrl: revision.destinationPolicy.baseUrl,
+      allowedHosts: [...revision.destinationPolicy.allowedHosts],
+    },
+    requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
+  };
+}
+
+function readToolOperationMeta(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): Map<string, { method?: string; path?: string }> {
+  const result = new Map<string, { method?: string; path?: string }>();
+  if (!metadata) return result;
+  const set = (name: string, method?: string, path?: string): void => {
+    if (!name) return;
+    const current = result.get(name) ?? {};
+    result.set(name, {
+      ...((method ?? current.method !== undefined)
+        ? { method: method ?? current.method }
+        : {}),
+      ...((path ?? current.path !== undefined)
+        ? { path: path ?? current.path }
+        : {}),
+    });
+  };
+  if (Array.isArray(metadata.toolSummaries)) {
+    for (const raw of metadata.toolSummaries) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+        continue;
+      const item = raw as Record<string, unknown>;
+      if (typeof item.name === "string") {
+        set(
+          item.name,
+          typeof item.method === "string" ? item.method : undefined,
+          typeof item.path === "string" ? item.path : undefined,
+        );
+      }
+    }
+  }
+  if (Array.isArray(metadata.descriptorSet)) {
+    for (const raw of metadata.descriptorSet) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+        continue;
+      const item = raw as Record<string, unknown>;
+      const request = item.request as Record<string, unknown> | undefined;
+      if (typeof item.name === "string" && request) {
+        set(
+          item.name,
+          typeof request.method === "string"
+            ? request.method.toLowerCase()
+            : undefined,
+          typeof request.path === "string" ? request.path : undefined,
+        );
+      }
+    }
+  }
+  const methods =
+    typeof metadata.operationMethods === "object" &&
+    metadata.operationMethods !== null &&
+    !Array.isArray(metadata.operationMethods)
+      ? (metadata.operationMethods as Record<string, unknown>)
+      : undefined;
+  const paths =
+    typeof metadata.operationPaths === "object" &&
+    metadata.operationPaths !== null &&
+    !Array.isArray(metadata.operationPaths)
+      ? (metadata.operationPaths as Record<string, unknown>)
+      : undefined;
+  for (const [name, method] of Object.entries(methods ?? {})) {
+    if (typeof method === "string") set(name, method, undefined);
+  }
+  for (const [name, path] of Object.entries(paths ?? {})) {
+    if (typeof path === "string") set(name, undefined, path);
+  }
+  return result;
 }
 
 function readBundlePublishInput(body: unknown): {

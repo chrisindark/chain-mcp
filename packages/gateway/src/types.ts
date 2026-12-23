@@ -16,7 +16,12 @@ import type { HostResolver, UpstreamTransport } from "@chainmcp/executor";
 import type { UpstreamCredentialProvider } from "@chainmcp/auth";
 
 export type ContractRevisionStatus =
-  "candidate" | "active" | "disabled" | "superseded" | "rolled_back";
+  | "candidate"
+  | "active"
+  | "disabled"
+  | "superseded"
+  | "rolled_back"
+  | "rejected";
 
 /**
  * How contract revision IDs are derived.
@@ -138,6 +143,8 @@ export interface PublishBundleOptions {
   readonly maxTools?: number | undefined;
   /** Activate the bundle revision on publish. Default true. */
   readonly autoActivate?: boolean | undefined;
+  /** Non-executable metadata merged with the persisted bundle definition. */
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
 }
 
 /** Resolved bundle tool record persisted in the derived revision metadata. */
@@ -148,6 +155,8 @@ export interface BundleResolvedTool {
   readonly name: string;
   readonly prefix?: string | undefined;
   readonly description?: string | undefined;
+  readonly projection?: FieldSelection | undefined;
+  readonly cache?: ToolCachePolicy | undefined;
 }
 
 /** Bundle selection persisted as `metadata.bundle` on `bundle:<id>` revisions. */
@@ -174,6 +183,7 @@ export type GatewayAuditEventType =
   | "contract_activated"
   | "contract_disabled"
   | "contract_rolled_back"
+  | "contract_revision_rejected"
   | "proxy_connected"
   | "tenant_resolution_failed";
 

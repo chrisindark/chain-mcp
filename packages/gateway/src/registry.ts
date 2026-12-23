@@ -197,6 +197,12 @@ export class ContractRegistry {
     if (revision.status === "active") {
       return { activatedRevision: revision };
     }
+    if (revision.status === "rejected") {
+      throw new GatewayError(
+        "INVALID_REVISION_STATE",
+        `Revision '${revisionId}' for contract '${contractName}' was rejected and cannot be activated`,
+      );
+    }
 
     // Check tool name collisions against ALL other active contracts for this tenant
     this.assertNoToolCollisionsWithOtherActiveContracts(
@@ -307,6 +313,12 @@ export class ContractRegistry {
     const contractKey = this.contractKey(tenantId, contractName);
     const currentActiveId = this.activeByContract.get(contractKey);
 
+    if (target.status === "rejected") {
+      throw new GatewayError(
+        "INVALID_REVISION_STATE",
+        `Target revision '${targetRevisionId}' for contract '${contractName}' was rejected and cannot be restored`,
+      );
+    }
     if (currentActiveId === targetRevisionId && target.status === "active") {
       throw new GatewayError(
         "INVALID_REVISION_STATE",
@@ -344,6 +356,47 @@ export class ContractRegistry {
       reactivatedRevision,
       ...(rolledBackRevision ? { rolledBackRevision } : {}),
     };
+  }
+
+  /**
+   * Marks a pending candidate revision as rejected. Active runtime state is
+   * untouched; rejected revisions can never be activated or rolled back to.
+   */
+  rejectRevision(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+  ): ContractRevision {
+    this.assertTenantId(tenantId);
+    this.assertContractName(contractName);
+
+    const revision = this.revisionsById.get(revisionId);
+    if (
+      !revision ||
+      revision.tenantId !== tenantId ||
+      revision.contractName !== contractName
+    ) {
+      throw new GatewayError(
+        "REVISION_NOT_FOUND",
+        `Revision '${revisionId}' for tenant '${tenantId}' and contract '${contractName}' was not found`,
+      );
+    }
+    if (revision.status === "rejected") {
+      return revision;
+    }
+    if (revision.status !== "candidate") {
+      throw new GatewayError(
+        "INVALID_REVISION_STATE",
+        `Revision '${revisionId}' for contract '${contractName}' is ${revision.status}, not a pending candidate`,
+      );
+    }
+
+    const rejected: ContractRevision = Object.freeze({
+      ...revision,
+      status: "rejected",
+    });
+    this.revisionsById.set(revisionId, rejected);
+    return rejected;
   }
 
   getActiveRevision(

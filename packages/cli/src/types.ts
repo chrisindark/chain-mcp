@@ -288,6 +288,10 @@ export interface DevResult {
 export interface ExportOptions {
   config?: string | undefined;
   spec?: string | undefined;
+  /** With --from-gateway: eject a persisted bundle revision. */
+  bundle?: string | undefined;
+  /** With --from-gateway --bundle: bundle revision id (defaults active). */
+  revision?: string | undefined;
   allowHttp?: boolean | undefined;
   transport?: "stdio" | "http" | undefined;
   requireContract?: boolean | undefined;
@@ -324,6 +328,10 @@ export interface ExportResult {
 export interface EjectOptions {
   config?: string | undefined;
   contract?: string | undefined;
+  /** Eject a persisted bundle revision (`bundle:<id>`) from shared storage. */
+  bundle?: string | undefined;
+  /** Bundle revision id to eject instead of the active revision. */
+  revision?: string | undefined;
   tenant?: string | undefined;
   storagePath?: string | undefined;
   output?: string | undefined;

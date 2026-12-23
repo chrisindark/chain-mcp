@@ -1,3 +1,4 @@
+import type { FieldSelection } from "@chainmcp/core";
 import type { DeclarativeToolDescriptor } from "@chainmcp/declarative";
 
 import type {
@@ -160,6 +161,136 @@ export function computeProposalDiffAndSavings(
     tenantId: options.tenantId,
     contractName: options.contractName,
     totalTools: allToolNames.length,
+    changedToolsCount: changedCount,
+    estimatedTotalTokensSavedPerCall: totalSavedTokens,
+    toolDiffs,
+  };
+}
+
+/** Lightweight tool record used for bundle proposal diffs. */
+export interface BundleDiffTool {
+  readonly name: string;
+  readonly description: string;
+  readonly source: string;
+  readonly projection?: FieldSelection | undefined;
+  readonly cache?: { readonly ttlSeconds: number } | undefined;
+}
+
+/**
+ * Computes a proposal diff and context token savings estimate for a curated
+ * bundle revision. The shape matches `ProposalDiffReport` so Studio can reuse
+ * the existing proposal review modal.
+ */
+export function computeBundleProposalDiffAndSavings(
+  activeTools: readonly BundleDiffTool[],
+  proposedTools: readonly BundleDiffTool[],
+  options: {
+    readonly proposalRevisionId?: string | undefined;
+    readonly activeRevisionId?: string | undefined;
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly contractName: string;
+  },
+): ProposalDiffReport {
+  const activeMap = new Map(activeTools.map((tool) => [tool.name, tool]));
+  const proposedMap = new Map(proposedTools.map((tool) => [tool.name, tool]));
+  const allNames = [
+    ...new Set([...activeMap.keys(), ...proposedMap.keys()]),
+  ].sort();
+  const toolDiffs: ProposalToolDiff[] = [];
+  let changedCount = 0;
+  let totalSavedTokens = 0;
+
+  for (const name of allNames) {
+    const active = activeMap.get(name);
+    const proposed = proposedMap.get(name);
+    if (!active && proposed) {
+      changedCount += 1;
+      toolDiffs.push({
+        toolName: name,
+        changeType: "added",
+        changes: {},
+        estimatedTokensSavedPerCall: 0,
+      });
+      continue;
+    }
+    if (active && !proposed) {
+      changedCount += 1;
+      totalSavedTokens += 1000;
+      toolDiffs.push({
+        toolName: name,
+        changeType: "removed",
+        changes: {},
+        estimatedTokensSavedPerCall: 1000,
+      });
+      continue;
+    }
+    if (!active || !proposed) continue;
+    const changes: ProposalToolChanges = {};
+    let isChanged = false;
+    let toolSavings = 0;
+    if (active.description !== proposed.description) {
+      changes.description = {
+        before: active.description,
+        after: proposed.description,
+      };
+      isChanged = true;
+      toolSavings += Math.max(
+        0,
+        Math.ceil(active.description.length / 4) -
+          Math.ceil(proposed.description.length / 4),
+      );
+    }
+    if (active.source !== proposed.source) {
+      changes.source = { before: active.source, after: proposed.source };
+      isChanged = true;
+    }
+    if (
+      JSON.stringify(active.projection) !== JSON.stringify(proposed.projection)
+    ) {
+      changes.projection = {
+        before: active.projection,
+        after: proposed.projection,
+      };
+      isChanged = true;
+      if (proposed.projection?.exclude?.length) {
+        toolSavings += Math.min(proposed.projection.exclude.length * 300, 1500);
+      } else if (proposed.projection?.include?.length) {
+        toolSavings += 650;
+      }
+    }
+    if (JSON.stringify(active.cache) !== JSON.stringify(proposed.cache)) {
+      changes.cache = {
+        before: active.cache,
+        after: proposed.cache,
+      };
+      isChanged = true;
+    }
+    if (isChanged) {
+      changedCount += 1;
+      totalSavedTokens += toolSavings;
+      toolDiffs.push({
+        toolName: name,
+        changeType: "modified",
+        changes,
+        estimatedTokensSavedPerCall: toolSavings,
+      });
+    } else {
+      toolDiffs.push({
+        toolName: name,
+        changeType: "unchanged",
+        changes: {},
+        estimatedTokensSavedPerCall: 0,
+      });
+    }
+  }
+
+  return {
+    proposalRevisionId: options.proposalRevisionId ?? "pending",
+    activeRevisionId: options.activeRevisionId,
+    tenantId: options.tenantId,
+    contractName: options.contractName,
+    totalTools: allNames.length,
     changedToolsCount: changedCount,
     estimatedTotalTokensSavedPerCall: totalSavedTokens,
     toolDiffs,

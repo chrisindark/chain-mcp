@@ -119,8 +119,10 @@ Command options:
   export:
     --config <path>      Path to chainmcp.config.yaml
     --spec <path>        Path to OpenAPI contract
-    --from-gateway       Eject contract from dynamic gateway / SQLite storage
+    --from-gateway       Eject contract or bundle from dynamic gateway / SQLite storage
     --contract <name>    Contract name to export/eject
+    --bundle <id>        With --from-gateway: bundle id to eject
+    --revision <id>      Bundle revision id (with --bundle; defaults to active)
     --tenant <id>        Tenant identifier for contract
     --storage-path <dir> Path to storage database file
     --output <dir>       Output directory for generated server (default: ./generated-server)
@@ -133,7 +135,9 @@ Command options:
   eject:
     --config <path>      Path to gateway.config.yaml or chainmcp.config.yaml
     --contract <name>    Contract name to eject (required if multiple contracts exist)
-    --tenant <id>        Tenant identifier for contract (default: default)
+    --bundle <id>        Eject an active or pinned persisted bundle revision
+    --revision <id>      Bundle revision id to eject (with --bundle; defaults to active)
+    --tenant <id>        Tenant identifier for contract/bundle (default: default)
     --storage-path <dir> Path to storage database file
     --output <dir>       Target project directory (default: ./<contract>-server)
     --local-deps <path>  Link @chainmcp/* from a cloned repository (file: deps)
@@ -779,6 +783,12 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
         ...(asString(values.contract) !== undefined
           ? { contract: asString(values.contract) }
           : {}),
+        ...(asString(values.bundle) !== undefined
+          ? { bundle: asString(values.bundle) }
+          : {}),
+        ...(asString(values.revision) !== undefined
+          ? { revision: asString(values.revision) }
+          : {}),
         ...(asString(values.tenant) !== undefined
           ? { tenant: asString(values.tenant) }
           : {}),
@@ -819,6 +829,12 @@ export async function runCli(args: string[], io?: CliIo): Promise<number> {
           : {}),
         ...(asString(values.contract) !== undefined
           ? { contract: asString(values.contract) }
+          : {}),
+        ...(asString(values.bundle) !== undefined
+          ? { bundle: asString(values.bundle) }
+          : {}),
+        ...(asString(values.revision) !== undefined
+          ? { revision: asString(values.revision) }
           : {}),
         ...(asString(values.tenant) !== undefined
           ? { tenant: asString(values.tenant) }

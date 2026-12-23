@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { StorageDescriptorRevisionStore } from "@chainmcp/admin";
+import { createFieldProjector } from "@chainmcp/core";
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
 import type { DeclarativeToolDescriptor } from "@chainmcp/declarative";
 import type { UpstreamTransport } from "@chainmcp/executor";
 import type { ConnectedMcpServer, Transport } from "@chainmcp/server";
@@ -661,5 +663,155 @@ contracts:
     expect(
       stdoutLines.some((l) => l.includes("Ejected contract 'petstore'")),
     ).toBe(true);
+  });
+
+  it("ejects a persisted bundle revision with sources, overrides, and policies", async () => {
+    const existingSpec = join(tempDir, "pets.yaml");
+    const billingSpec = join(tempDir, "billing.yaml");
+    await writeFile(existingSpec, SAMPLE_OPENAPI_SPEC, "utf8");
+    await writeFile(
+      billingSpec,
+      `
+openapi: "3.1.0"
+info:
+  title: Billing API
+  version: "1.0.0"
+servers:
+  - url: https://api.billing.test
+paths:
+  /invoices:
+    get:
+      operationId: listInvoices
+      summary: List invoices
+      responses:
+        "200":
+          description: OK
+`,
+      "utf8",
+    );
+    const dbPath = join(tempDir, "bundle-eject.sqlite");
+    const configPath = join(tempDir, "gateway.config.yaml");
+    await writeFile(
+      configPath,
+      `
+version: 1
+name: bundle-test
+revisionIds: content
+storage:
+  enabled: true
+  driver: sqlite
+  path: ${JSON.stringify(dbPath)}
+revisionRegistry:
+  enabled: true
+  namespace: bundle_eject_revisions
+contracts:
+  - name: pets
+    tenantId: bundle-tenant
+    spec: pets.yaml
+    destination:
+      baseUrl: https://api.petstore.test
+      allowedHosts:
+        - api.petstore.test
+        - shared.example
+  - name: billing
+    tenantId: bundle-tenant
+    spec: billing.yaml
+    destination:
+      baseUrl: https://api.billing.test
+      allowedHosts:
+        - api.billing.test
+        - shared.example
+`,
+      "utf8",
+    );
+
+    const driver = new SqliteStorageDriver({ path: dbPath });
+    await driver.init();
+    try {
+      const revisionStore = new KeyValueRevisionStore({
+        store: driver.getKeyValueStore("bundle_eject_revisions"),
+      });
+      const gateway = new DynamicGateway({
+        revisionIds: "content",
+        revisionStore,
+        projector: createFieldProjector(),
+      });
+      await gateway.publishContract({
+        tenantId: "bundle-tenant",
+        contractName: "pets",
+        source: SAMPLE_OPENAPI_SPEC,
+        destinationPolicy: {
+          baseUrl: "https://api.petstore.test",
+          allowedHosts: ["api.petstore.test", "shared.example"],
+        },
+      });
+      await gateway.publishContract({
+        tenantId: "bundle-tenant",
+        contractName: "billing",
+        source: await readFile(billingSpec, "utf8"),
+        destinationPolicy: {
+          baseUrl: "https://api.billing.test",
+          allowedHosts: ["api.billing.test", "shared.example"],
+        },
+      });
+      await gateway.publishBundle({
+        tenantId: "bundle-tenant",
+        id: "support",
+        tools: [
+          {
+            contract: "pets",
+            tool: "listPets",
+            prefix: "pets",
+            description: "List companion animals",
+            projection: { include: ["id", "name"] },
+            cache: { ttlSeconds: 30 },
+          },
+          { contract: "billing", tool: "listInvoices", prefix: "billing" },
+        ],
+      });
+    } finally {
+      await driver.close();
+    }
+
+    const outputDir = join(tempDir, "support-bundle-server");
+    const result = await ejectCommand({
+      config: configPath,
+      bundle: "support",
+      tenant: "bundle-tenant",
+      output: outputDir,
+      cwd: tempDir,
+    });
+    expect(result.ok, result.error).toBe(true);
+    expect(result.contractName).toBe("bundle:support");
+    expect(result.manifest.toolCount).toBe(2);
+
+    const descriptors = JSON.parse(
+      await readFile(join(outputDir, "descriptors.json"), "utf8"),
+    ) as Array<{
+      name: string;
+      description: string;
+      policy?: {
+        outputFields?: unknown;
+        cacheTtlSeconds?: number;
+      };
+    }>;
+    expect(descriptors.map((d) => d.name)).toEqual([
+      "pets__listPets",
+      "billing__listInvoices",
+    ]);
+    expect(descriptors[0]).toMatchObject({
+      description: "List companion animals",
+      policy: {
+        outputFields: { include: ["id", "name"] },
+        cacheTtlSeconds: 30,
+      },
+    });
+
+    const configYaml = await readFile(
+      join(outputDir, "chainmcp.config.yaml"),
+      "utf8",
+    );
+    expect(configYaml).toContain("shared.example");
+    expect(configYaml).not.toContain("api.pets.test");
   });
 });

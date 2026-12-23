@@ -86,6 +86,9 @@ export type DeclarativeAdminAuditEventType =
   | "admin_bundle_activate"
   | "admin_bundle_rollback"
   | "admin_bundle_disable"
+  | "admin_bundle_proposal_created"
+  | "admin_bundle_proposal_approved"
+  | "admin_bundle_proposal_rejected"
   | "admin_spec_intake";
 
 /**
@@ -465,6 +468,7 @@ export interface ProposalToolChanges {
         after?: { ttlSeconds?: number } | undefined;
       }
     | undefined;
+  source?: { before?: string; after?: string } | undefined;
 }
 
 export interface ProposalToolDiff {
@@ -542,9 +546,13 @@ export interface DeclarativeAdminBundleRevisionSummary {
     readonly allowedHosts: readonly string[];
   };
   readonly requiredScopes: readonly string[];
+  readonly proposedBy?: string | undefined;
+  readonly proposalReason?: string | undefined;
+  readonly estimatedTokenSavings?: number | undefined;
 }
 
-export type DeclarativeAdminBundleStatus = "draft" | "active" | "disabled";
+export type DeclarativeAdminBundleStatus =
+  "draft" | "proposal" | "active" | "disabled" | "rejected";
 
 export interface DeclarativeAdminBundleSummary {
   readonly id: string;
@@ -564,6 +572,57 @@ export interface DeclarativeAdminBundleSummary {
 
 export interface DeclarativeAdminBundleDetail extends DeclarativeAdminBundleSummary {
   readonly revisions: readonly DeclarativeAdminBundleRevisionSummary[];
+  readonly proposals: readonly DeclarativeAdminBundleRevisionSummary[];
+}
+
+export interface DeclarativeAdminBundleProposalSummary {
+  readonly revisionId: string;
+  readonly bundleId: string;
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly createdAt: number;
+  readonly status: ContractRevisionStatus;
+  readonly proposedBy: string;
+  readonly proposalReason?: string | undefined;
+  readonly estimatedTokenSavings?: number | undefined;
+  readonly toolCount: number;
+  readonly toolNames: readonly string[];
+  readonly sourceRevisionIds: readonly string[];
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+  };
+  readonly requiredScopes: readonly string[];
+}
+
+export interface DeclarativeAdminBundlePreviewTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: unknown;
+  readonly sourceContract: string;
+  readonly sourceTool: string;
+  readonly sourceRevisionId: string;
+  readonly requiredScopes: readonly string[];
+  readonly projection?: unknown;
+  readonly cache?: unknown;
+}
+
+export interface DeclarativeAdminBundlePreview {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly id: string;
+  readonly contractName: string;
+  readonly maxTools: number;
+  readonly toolCount: number;
+  readonly tools: readonly DeclarativeAdminBundlePreviewTool[];
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+  };
+  readonly requiredScopes: readonly string[];
+  readonly sourceRevisionIds: readonly string[];
+  readonly estimatedDeclarationTokens: number;
+  readonly tokenizerId: string;
 }
 
 export interface DeclarativeAdminRestoreEntry {
@@ -602,6 +661,8 @@ export interface DeclarativeAdminToolSummary {
   readonly requiredScopes: readonly string[];
   readonly inputSchema?: unknown | undefined;
   readonly enabled?: boolean | undefined;
+  readonly method?: string | undefined;
+  readonly path?: string | undefined;
 }
 
 /** The request field's declared policy is echoed back for UI display. */

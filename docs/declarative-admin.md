@@ -122,6 +122,13 @@ Request bodies must be `application/json` and are capped at 1 MiB by default.
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/activate`                     | Activate a bundle revision (`{ "revisionId": "rev_…" }`)                      |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/rollback`                     | Roll back to a bundle revision (`{ "revisionId": "rev_…" }`)                  |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                      | Disable the bundle                                                            |
+| POST   | `/api/v1/tenants/{tenant}/bundles/preview`                           | Preview exact tools/list declarations and token cost without writing          |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/snippets`                     | Bundle-scoped client snippets (Claude Desktop, Cursor, Claude Code)           |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                    | List pending HITL bundle proposals                                            |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                    | Submit a bundle revision as a pending proposal                                |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}`         | Proposal diff and estimated token savings                                     |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/approve` | Approve and activate a pending bundle proposal                                |
+| POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals/{revision}/reject`  | Reject a pending bundle proposal                                              |
 | POST   | `/api/v1/tenants/{tenant}/specs`                                     | Compile and record an OpenAPI draft spec (`content` or `url`; JSON/multipart) |
 
 Descriptor submissions use one shape:
