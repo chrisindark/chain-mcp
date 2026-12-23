@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   type Authorizer,
   InMemoryToolRuntime,
+  RuntimeError,
   type ToolContext,
   type ToolContextFactory,
   type ToolDefinition,
@@ -106,6 +107,10 @@ export class DynamicGateway implements ToolRuntime {
 
   getRegistry(): ContractRegistry {
     return this.registry;
+  }
+
+  getRevisionStore(): RevisionStore | undefined {
+    return this.revisionStore;
   }
 
   /**
@@ -975,10 +980,100 @@ export class DynamicGateway implements ToolRuntime {
   }
 
   /**
+   * Returns a read-only runtime scoped to the active revision of one
+   * tenant/contract pair. The runtime resolves the active revision on every
+   * listing and invocation, so bundle activation, rollback, and disable take
+   * effect without restarting the transport.
+   */
+  getContractRuntime(tenantId: string, contractName: string): ToolRuntime {
+    let runtime: InMemoryToolRuntime | undefined;
+    let runtimeRevisionId: string | undefined;
+
+    const resolveRuntime = (): InMemoryToolRuntime | undefined => {
+      const active = this.registry.getActiveRevision(tenantId, contractName);
+      if (active === undefined) return undefined;
+      if (runtime === undefined || runtimeRevisionId !== active.revisionId) {
+        runtime = this.buildRuntime([active]);
+        runtimeRevisionId = active.revisionId;
+      }
+      return runtime;
+    };
+
+    const assertTenant = (context: ToolContext): void => {
+      if (context.tenantId !== tenantId) {
+        throw new RuntimeError("AUTH_FORBIDDEN", "Access denied");
+      }
+    };
+
+    return {
+      tenantMode: "multi-tenant",
+      register(): void {
+        throw new RuntimeError(
+          "CONFIG_INVALID",
+          "Scoped contract runtime is read-only",
+        );
+      },
+      listTools: (context?: ToolContext) => {
+        if (context === undefined) {
+          throw new RuntimeError(
+            "AUTH_REQUIRED",
+            "Listing tools requires a caller context",
+          );
+        }
+        assertTenant(context);
+        const current = resolveRuntime();
+        return current === undefined ? [] : current.listTools(context);
+      },
+      callTool: async (
+        name: string,
+        input: unknown,
+        contextOrFactory: ToolContext | ToolContextFactory,
+      ): Promise<unknown> => {
+        const factory: ToolContextFactory =
+          typeof contextOrFactory === "function"
+            ? async () => {
+                const context = await contextOrFactory();
+                assertTenant(context);
+                return context;
+              }
+            : () => contextOrFactory;
+        const current = resolveRuntime();
+        if (current === undefined) {
+          throw new RuntimeError(
+            "TOOL_NOT_FOUND",
+            `Tool '${name}' was not found`,
+          );
+        }
+        return current.callTool(name, input, factory);
+      },
+      invalidateCachedResult: async (
+        name: string,
+        input: unknown,
+        context: ToolContext,
+      ): Promise<void> => {
+        assertTenant(context);
+        const current = resolveRuntime();
+        if (current === undefined) return;
+        await current.invalidateCachedResult?.(name, input, context);
+      },
+    };
+  }
+
+  /**
    * Rebuilds an isolated runtime snapshot containing tools from all
    * currently active revisions across all tenants, and atomically swaps it.
    */
   private rebuildActiveRuntime(): void {
+    this.activeRuntime = this.buildRuntime(this.registry.listActiveRevisions());
+  }
+
+  private buildEmptyRuntime(): InMemoryToolRuntime {
+    return this.buildRuntime([]);
+  }
+
+  private buildRuntime(
+    revisions: readonly ContractRevision[],
+  ): InMemoryToolRuntime {
     const authorizer: Authorizer =
       this.options.authorizer ?? new OperationScopeAuthorizer();
     const runtime = new InMemoryToolRuntime({
@@ -1013,53 +1108,12 @@ export class DynamicGateway implements ToolRuntime {
         ? { monotonicNow: this.options.monotonicNow }
         : {}),
     });
-
-    const activeRevisions = this.registry.listActiveRevisions();
-    for (const revision of activeRevisions) {
+    for (const revision of revisions) {
       for (const tool of revision.tools) {
         runtime.register(tool);
       }
     }
-
-    // Atomic reference assignment
-    this.activeRuntime = runtime;
-  }
-
-  private buildEmptyRuntime(): InMemoryToolRuntime {
-    const authorizer: Authorizer =
-      this.options.authorizer ?? new OperationScopeAuthorizer();
-    return new InMemoryToolRuntime({
-      tenantMode: "multi-tenant",
-      authorizer,
-      ...(this.options.rateLimiter !== undefined
-        ? { rateLimiter: this.options.rateLimiter }
-        : {}),
-      ...(this.options.cache !== undefined
-        ? { cache: this.options.cache }
-        : {}),
-      ...(this.options.tokenizer !== undefined
-        ? { tokenizer: this.options.tokenizer }
-        : {}),
-      ...(this.options.projector !== undefined
-        ? { projector: this.options.projector }
-        : {}),
-      ...(this.options.metrics !== undefined
-        ? { metrics: this.options.metrics }
-        : {}),
-      ...(this.options.tracer !== undefined
-        ? { tracer: this.options.tracer }
-        : {}),
-      ...(this.options.logger !== undefined
-        ? { logger: this.options.logger }
-        : {}),
-      ...(this.options.defaultTimeoutMs !== undefined
-        ? { defaultTimeoutMs: this.options.defaultTimeoutMs }
-        : {}),
-      ...(this.options.now !== undefined ? { now: this.options.now } : {}),
-      ...(this.options.monotonicNow !== undefined
-        ? { monotonicNow: this.options.monotonicNow }
-        : {}),
-    });
+    return runtime;
   }
 
   /**

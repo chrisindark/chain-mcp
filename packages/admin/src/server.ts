@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -5,11 +6,19 @@ import {
 } from "node:http";
 import { type AddressInfo, isIP } from "node:net";
 
-import type { Logger } from "@chainmcp/core";
+import { RuntimeError, type Logger, type ToolContext } from "@chainmcp/core";
 import { normalizeHostname } from "@chainmcp/executor";
+import {
+  createMcpHttpHandler,
+  type AuthInfo,
+  type InboundAuthVerifier,
+  type McpServerOptions,
+  type NodeMcpHttpHandler,
+} from "@chainmcp/server";
 
 import { createDeclarativeAdmin, DeclarativeAdmin } from "./api.js";
 import {
+  DeclarativeAdminError,
   DEFAULT_DECLARATIVE_ADMIN_PORT,
   MAX_DECLARATIVE_ADMIN_REQUEST_BYTES,
   type DeclarativeAdminErrorCode,
@@ -27,6 +36,21 @@ const UNSAFE_REQUEST_HEADERS = new Set([
   "host",
   "transfer-encoding",
 ]);
+
+export interface DeclarativeAdminServerMcpToken {
+  readonly token: string;
+  readonly tokenId: string;
+  readonly tenants: readonly string[] | "*";
+  readonly scopes?: readonly string[] | undefined;
+}
+
+export interface DeclarativeAdminServerMcpOptions {
+  readonly enabled?: boolean | undefined;
+  /** Mount path for bundle MCP endpoints. Defaults to `/mcp`. */
+  readonly mountPath?: string | undefined;
+  /** Bearer tokens allowed to connect to bundle endpoints. Defaults to admin tokens. */
+  readonly tokens?: readonly DeclarativeAdminServerMcpToken[] | undefined;
+}
 
 export interface DeclarativeAdminServerOptions {
   /** A configured admin handler, or options to build one. */
@@ -46,12 +70,15 @@ export interface DeclarativeAdminServerOptions {
   /** Aborts shutdown when triggered. */
   readonly signal?: AbortSignal;
   readonly logger?: Logger;
+  /** Mounts bundle-scoped MCP endpoints at `/mcp/{tenant}/{bundleId}`. */
+  readonly mcp?: boolean | DeclarativeAdminServerMcpOptions | undefined;
 }
 
 export interface RunningDeclarativeAdminServer {
   readonly url: string;
   readonly host: string;
   readonly port: number;
+  readonly mcpPath?: string | undefined;
   close(): Promise<void>;
 }
 
@@ -101,15 +128,181 @@ export async function startDeclarativeAdminServer(
     bindsAllInterfaces ? [] : [bindHost, ...LOOPBACK_HOSTS],
   );
 
+  const mcpConfig = normalizeMcpServerOptions(options.mcp, admin);
+  const mcpHandlers = new Map<string, NodeMcpHttpHandler>();
+  const mcpMountPath = mcpConfig?.mountPath;
+
+  const resolveBundleHandler = (
+    tenantId: string,
+    bundleId: string,
+  ): NodeMcpHttpHandler => {
+    const cacheKey = `${tenantId}\u0000${bundleId}`;
+    const cached = mcpHandlers.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const runtime = admin.getBundleRuntime(tenantId, bundleId);
+    if (mcpConfig === undefined) {
+      throw new RuntimeError("CONFIG_INVALID", "MCP serving is not enabled");
+    }
+    const verifier: InboundAuthVerifier = {
+      headerNames: ["Authorization"],
+      async verify(request) {
+        const token = readBearerToken(request.headers);
+        if (token === undefined) return undefined;
+        const matched = matchMcpToken(mcpConfig.tokens, token, tenantId);
+        if (matched === undefined) return undefined;
+        const scopes = [
+          ...new Set([
+            ...(matched.scopes ?? []),
+            ...admin.getBundleRequiredScopes(tenantId, bundleId),
+          ]),
+        ];
+        const principalId = `mcp:${matched.tokenId}`;
+        const context: ToolContext = {
+          requestId: `mcp-${Date.now()}`,
+          tenantId,
+          principal: { id: principalId, scopes },
+        };
+        const authInfo: AuthInfo = {
+          token,
+          clientId: principalId,
+          scopes,
+          extra: { tenantId, bundleId, principalId },
+        };
+        return { context, authInfo };
+      },
+    };
+    const mcpServerOptions: McpServerOptions = {
+      name: `bundle-${bundleId}`,
+      version: "0.1.0",
+      createContext: (request) => {
+        const extra = request.authInfo?.extra as
+          { tenantId?: unknown; principalId?: unknown } | undefined;
+        if (
+          typeof extra?.tenantId !== "string" ||
+          extra.tenantId.length === 0
+        ) {
+          throw new RuntimeError(
+            "AUTH_REQUIRED",
+            "Authenticated MCP context is required",
+          );
+        }
+        return {
+          requestId: `mcp-${String(request.id)}`,
+          tenantId: extra.tenantId,
+          principal: {
+            id:
+              typeof extra.principalId === "string"
+                ? extra.principalId
+                : "mcp-client",
+            scopes: request.authInfo?.scopes ?? [],
+          },
+          ...(request.signal !== undefined ? { signal: request.signal } : {}),
+        };
+      },
+    };
+    const handler = createMcpHttpHandler(runtime, mcpServerOptions, {
+      path: "/mcp",
+      host: bindHost,
+      requireInboundAuth: true,
+      verifier,
+    });
+    mcpHandlers.set(cacheKey, handler);
+    return handler;
+  };
+
+  const handleMcpRequest = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> => {
+    if (mcpConfig === undefined || mcpMountPath === undefined) return false;
+    const parsed = new URL(request.url ?? "/", "http://localhost");
+    const prefix = `${mcpMountPath}/`;
+    if (!parsed.pathname.startsWith(prefix)) return false;
+    const remainder = parsed.pathname.slice(prefix.length).replace(/\/+$/, "");
+    const parts = remainder.split("/");
+    if (parts.length !== 2) {
+      writeJsonResponse(response, 404, {
+        error: { code: "ADMIN_ROUTE_NOT_FOUND", message: "Not Found" },
+      });
+      return true;
+    }
+    let tenantId: string;
+    let bundleId: string;
+    try {
+      tenantId = decodeURIComponent(parts[0] ?? "");
+      bundleId = decodeURIComponent(parts[1] ?? "");
+    } catch {
+      writeJsonResponse(response, 400, {
+        error: { code: "ADMIN_REQUEST_INVALID", message: "Invalid MCP path" },
+      });
+      return true;
+    }
+    if (tenantId.length === 0 || bundleId.length === 0) {
+      writeJsonResponse(response, 400, {
+        error: { code: "ADMIN_REQUEST_INVALID", message: "Invalid MCP path" },
+      });
+      return true;
+    }
+    const token = readBearerToken(request.headers);
+    if (
+      token === undefined ||
+      matchMcpToken(mcpConfig.tokens, token, tenantId) === undefined
+    ) {
+      writeMcpUnauthorized(response);
+      return true;
+    }
+    let handler: NodeMcpHttpHandler;
+    try {
+      handler = resolveBundleHandler(tenantId, bundleId);
+    } catch (error) {
+      if (error instanceof DeclarativeAdminError) {
+        writeJsonResponse(response, error.status, {
+          error: { code: error.code, message: error.message },
+        });
+      } else {
+        writeJsonResponse(response, 500, {
+          error: {
+            code: "ADMIN_INTERNAL",
+            message: "Failed to create bundle MCP endpoint",
+          },
+        });
+      }
+      return true;
+    }
+    const originalUrl = request.url;
+    request.url = `/mcp${parsed.search}`;
+    try {
+      await handler.handler(request, response);
+    } finally {
+      request.url = originalUrl;
+    }
+    return true;
+  };
+
   const server = createServer((request, response) => {
-    void handleNodeRequest(
-      admin,
-      allowedHosts,
-      maxRequestBytes,
-      request,
-      response,
-      options.logger,
-    );
+    void handleMcpRequest(request, response)
+      .then((handled) => {
+        if (handled) return;
+        return handleNodeRequest(
+          admin,
+          allowedHosts,
+          maxRequestBytes,
+          request,
+          response,
+          options.logger,
+        );
+      })
+      .catch((error: unknown) => {
+        if (!response.headersSent) {
+          writeJsonResponse(response, 500, {
+            error: {
+              code: "ADMIN_INTERNAL",
+              message:
+                error instanceof Error ? error.message : "The request failed",
+            },
+          });
+        }
+      });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -143,10 +336,16 @@ export async function startDeclarativeAdminServer(
 
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
-    closing ??= new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    });
+    closing ??= (async () => {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      await Promise.allSettled(
+        [...mcpHandlers.values()].map((handler) => handler.close()),
+      );
+      mcpHandlers.clear();
+    })();
     return closing;
   };
 
@@ -159,11 +358,118 @@ export async function startDeclarativeAdminServer(
     url,
     host: displayHost,
     port: address.port,
+    ...(mcpMountPath !== undefined ? { mcpPath: mcpMountPath } : {}),
     close: async () => {
       options.signal?.removeEventListener("abort", onAbort);
       await close();
     },
   };
+}
+
+interface ResolvedMcpServerOptions {
+  readonly mountPath: string;
+  readonly tokens: readonly DeclarativeAdminServerMcpToken[];
+}
+
+function normalizeMcpServerOptions(
+  option: boolean | DeclarativeAdminServerMcpOptions | undefined,
+  admin: DeclarativeAdmin,
+): ResolvedMcpServerOptions | undefined {
+  if (option === undefined || option === false) return undefined;
+  const config: DeclarativeAdminServerMcpOptions =
+    option === true ? {} : option;
+  if (config.enabled === false) return undefined;
+  const mountPath = normalizeMcpMountPath(config.mountPath ?? "/mcp");
+  const tokens =
+    config.tokens !== undefined && config.tokens.length > 0
+      ? config.tokens
+      : admin.tokens.map((token) => ({
+          token: token.token,
+          tokenId: token.id,
+          tenants: token.tenants,
+        }));
+  if (tokens.length === 0) return undefined;
+  return { mountPath, tokens };
+}
+
+function normalizeMcpMountPath(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new TypeError("MCP mountPath must be a non-empty path");
+  }
+  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withSlash.replace(/\/+$/, "") || "/mcp";
+}
+
+function readBearerToken(
+  headers: IncomingMessage["headers"],
+): string | undefined {
+  const authHeader = headers.authorization;
+  if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+    return undefined;
+  }
+  const token = authHeader.slice(7).trim();
+  return token.length > 0 ? token : undefined;
+}
+
+function tokensEqual(left: string, right: string): boolean {
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+  return (
+    leftBuffer.length === rightBuffer.length &&
+    timingSafeEqual(leftBuffer, rightBuffer)
+  );
+}
+
+function matchMcpToken(
+  tokens: readonly DeclarativeAdminServerMcpToken[],
+  token: string,
+  tenantId: string,
+): DeclarativeAdminServerMcpToken | undefined {
+  for (const candidate of tokens) {
+    if (!tokensEqual(candidate.token, token)) continue;
+    if (candidate.tenants !== "*" && !candidate.tenants.includes(tenantId)) {
+      continue;
+    }
+    return candidate;
+  }
+  return undefined;
+}
+
+function writeJsonResponse(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+): void {
+  if (response.writableEnded) return;
+  const body = JSON.stringify(payload);
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-length": Buffer.byteLength(body),
+  });
+  response.end(body);
+}
+
+function writeMcpUnauthorized(response: ServerResponse): void {
+  if (response.writableEnded) return;
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    error: {
+      code: -32001,
+      message: "Unauthorized: valid inbound credentials required",
+    },
+    id: null,
+  });
+  response.writeHead(401, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "www-authenticate":
+      'Bearer resource_metadata="/.well-known/oauth-protected-resource", error="invalid_token"',
+    "content-length": Buffer.byteLength(body),
+  });
+  response.end(body);
 }
 
 async function handleNodeRequest(

@@ -128,12 +128,32 @@ export const ADMIN_INDEX_HTML = `<!doctype html>
 
         <div class="grid" style="margin-top:0.75rem;">
           <label>
-            Spec intake (bound contract name)
-            <input id="bundle-spec-contract" spellcheck="false" placeholder="contract name" />
+            Spec intake contract (optional; auto-derived from title)
+            <input id="bundle-spec-contract" spellcheck="false" placeholder="users-api" />
           </label>
           <label>
             Spec URL (optional)
             <input id="bundle-spec-url" spellcheck="false" placeholder="https://..." />
+          </label>
+        </div>
+        <div class="grid" style="margin-top:0.5rem;">
+          <label>
+            Destination base URL (required for new contracts)
+            <input id="bundle-spec-base-url" spellcheck="false" placeholder="https://api.example.com" />
+          </label>
+          <label>
+            Additional allowed hosts (comma separated)
+            <input id="bundle-spec-allowed-hosts" spellcheck="false" placeholder="api.example.com, auth.example.com" />
+          </label>
+        </div>
+        <div class="grid" style="margin-top:0.5rem;">
+          <label style="justify-content:flex-end;">
+            <span>Strict compile</span>
+            <input id="bundle-spec-strict" type="checkbox" checked />
+          </label>
+          <label style="justify-content:flex-end;">
+            <span>Activate revision after intake</span>
+            <input id="bundle-spec-activate" type="checkbox" checked />
           </label>
         </div>
         <label for="bundle-spec-content">Spec content (drop or paste OpenAPI JSON/YAML; leave empty to use URL or file)</label>
@@ -145,10 +165,11 @@ export const ADMIN_INDEX_HTML = `<!doctype html>
           </label>
         </div>
         <div class="actions">
-          <button id="bundle-spec-intake" type="button" class="secondary">Ingest spec draft</button>
+          <button id="bundle-spec-intake" type="button" class="secondary">Ingest spec</button>
         </div>
+        <pre id="bundle-spec-diagnostics" class="code-block" aria-live="polite"></pre>
 
-        <h3 style="margin-top:1rem;font-size:0.9rem;">Sources</h3>
+        <h3 style="margin-top:1rem;font-size:0.9rem;">Sources &amp; revisions</h3>
         <div id="bundle-sources-list" class="tools-list">
           <p class="hint">Load contracts to see sources. Sources can be checked, filtered, or removed from the bundle draft.</p>
         </div>
@@ -1210,8 +1231,13 @@ export const ADMIN_APP_JS = `(function () {
   var bundleProposalReasonInput = document.getElementById("bundle-proposal-reason");
   var bundleSpecContractInput = document.getElementById("bundle-spec-contract");
   var bundleSpecUrlInput = document.getElementById("bundle-spec-url");
+  var bundleSpecBaseUrlInput = document.getElementById("bundle-spec-base-url");
+  var bundleSpecAllowedHostsInput = document.getElementById("bundle-spec-allowed-hosts");
+  var bundleSpecStrictInput = document.getElementById("bundle-spec-strict");
+  var bundleSpecActivateInput = document.getElementById("bundle-spec-activate");
   var bundleSpecContent = document.getElementById("bundle-spec-content");
   var bundleSpecFileInput = document.getElementById("bundle-spec-file");
+  var bundleSpecDiagnostics = document.getElementById("bundle-spec-diagnostics");
   var bundleSpecIntakeBtn = document.getElementById("bundle-spec-intake");
   var bundleLoadSourcesBtn = document.getElementById("bundle-load-sources");
   var bundleLoadListBtn = document.getElementById("bundle-load-list");
@@ -1248,7 +1274,7 @@ export const ADMIN_APP_JS = `(function () {
 
   function estimateDeclarationTokens(tool) {
     var schema = tool.inputSchema ? JSON.stringify(tool.inputSchema) : "{}";
-    var text = String(tool.name || "") + "\n" + String(tool.description || "") + "\n" + schema;
+    var text = String(tool.name || "") + "\\n" + String(tool.description || "") + "\\n" + schema;
     return Math.max(1, Math.ceil(text.length / 4));
   }
 
@@ -1276,7 +1302,7 @@ export const ADMIN_APP_JS = `(function () {
       var ref = { contract: entry.contract, tool: entry.tool, revisionId: entry.revisionId };
       if (entry.name && entry.name !== entry.tool) ref.name = entry.name;
       if (entry.prefix) ref.prefix = entry.prefix;
-      if (entry.description && entry.description !== "") ref.description = entry.description;
+      if (entry.descriptionOverride && entry.descriptionOverride !== "") ref.description = entry.descriptionOverride;
       if (entry.projection) ref.projection = entry.projection;
       if (entry.cache && entry.cache.ttlSeconds > 0) ref.cache = entry.cache;
       return ref;
@@ -1439,8 +1465,13 @@ export const ADMIN_APP_JS = `(function () {
           bundleSelection[index].name = v.trim() || entry.tool;
           nm.textContent = bundleVisibleName(bundleSelection[index]);
         });
-        addTextControl("Description override", entry.description || "", "optional", function (v) {
-          bundleSelection[index].description = v;
+        addTextControl("Description override", entry.descriptionOverride || "", entry.sourceDescription || entry.description || "optional", function (v) {
+          bundleSelection[index].descriptionOverride = v;
+          if (v) {
+            bundleSelection[index].description = v;
+          } else {
+            bundleSelection[index].description = bundleSelection[index].sourceDescription || "";
+          }
         });
         var initialInclude = entry.projection && entry.projection.include ? entry.projection.include.join(", ") : "";
         var initialExclude = entry.projection && entry.projection.exclude ? entry.projection.exclude.join(", ") : "";
@@ -1531,6 +1562,8 @@ export const ADMIN_APP_JS = `(function () {
       name: tool.name,
       prefix: "",
       description: tool.description || "",
+      sourceDescription: tool.description || "",
+      descriptionOverride: undefined,
       inputSchema: tool.inputSchema,
       method: tool.method || "",
       path: tool.path || "",
@@ -1541,13 +1574,26 @@ export const ADMIN_APP_JS = `(function () {
     renderBundleComposer();
   }
 
+  async function loadSourceRevisionTools(tenant, contractName, revisionId) {
+    var url = "/api/v1/tenants/" + encodeURIComponent(tenant) + "/contracts/" + encodeURIComponent(contractName) + "/tools";
+    if (revisionId) url += "?revision=" + encodeURIComponent(revisionId);
+    var res = await request("GET", url);
+    if (!res.ok) return { tools: [], status: "", revisionId: revisionId || "" };
+    var tools = (res.payload && res.payload.tools) || [];
+    return {
+      tools: tools,
+      status: (res.payload && res.payload.status) || (res.payload && res.payload.active ? "active" : ""),
+      revisionId: (res.payload && res.payload.revisionId) || revisionId || ""
+    };
+  }
+
   function renderBundleSources() {
     if (!bundleSourcesList) return;
     bundleSourcesList.textContent = "";
     if (bundleSources.length === 0) {
       var hint = document.createElement("p");
       hint.className = "hint";
-      hint.textContent = "No sources loaded for this tenant. Load contracts or ingest a spec draft.";
+      hint.textContent = "No sources loaded for this tenant. Ingest a spec above to create one.";
       bundleSourcesList.appendChild(hint);
       return;
     }
@@ -1575,18 +1621,85 @@ export const ADMIN_APP_JS = `(function () {
         name.textContent = source.contractName;
         label.appendChild(name);
         var badge = document.createElement("span");
-        badge.className = "badge " + (source.status === "active" ? "enabled" : source.status === "draft" ? "warn" : "disabled");
-        badge.textContent = source.status;
+        var statusLabel = source.status || (source.activeRevisionId && source.activeRevisionId === source.revisionId ? "active" : "draft");
+        badge.className = "badge " + (statusLabel === "active" ? "enabled" : statusLabel === "candidate" || statusLabel === "draft" ? "warn" : "disabled");
+        badge.textContent = statusLabel;
         label.appendChild(badge);
+        if (!source.persisted) {
+          var configBadge = document.createElement("span");
+          configBadge.className = "badge";
+          configBadge.textContent = "config binding";
+          label.appendChild(configBadge);
+        }
         info.appendChild(label);
         var meta = document.createElement("div");
         meta.className = "hint";
         meta.style.margin = "0.25rem 0 0 0";
-        meta.textContent = (source.tools.length || 0) + " operation(s) · revision " + String(source.revisionId || "none").slice(0, 16);
+        meta.textContent = (source.tools.length || 0) + " operation(s) · selected " + String(source.revisionId || "none").slice(0, 16) + (source.activeRevisionId ? " · active " + String(source.activeRevisionId).slice(0, 16) : " · no active revision");
         info.appendChild(meta);
+        var revisions = source.revisions || [];
+        if (revisions.length > 0) {
+          var revLabel = document.createElement("label");
+          revLabel.textContent = "Revision";
+          revLabel.style.marginTop = "0.35rem";
+          var revSelect = document.createElement("select");
+          for (var r = 0; r < revisions.length; r += 1) {
+            var rev = revisions[r];
+            var opt = document.createElement("option");
+            opt.value = rev.revisionId;
+            opt.textContent = String(rev.revisionId).slice(0, 16) + " · " + rev.status + (rev.active ? " (active)" : "") + " · " + rev.toolCount + " ops";
+            if (rev.revisionId === source.revisionId) opt.selected = true;
+            revSelect.appendChild(opt);
+          }
+          revSelect.addEventListener("change", function () {
+            var selected = revSelect.value;
+            loadSourceRevisionTools(source.tenantId, source.contractName, selected).then(function (loaded) {
+              bundleSources[index].revisionId = selected;
+              bundleSources[index].selectedRevisionId = selected;
+              bundleSources[index].tools = loaded.tools;
+              bundleSources[index].status = loaded.status || (bundleSources[index].activeRevisionId === selected ? "active" : "candidate");
+              renderBundleSources();
+              renderBundleInventory();
+              setBundleStatus("Showing " + source.contractName + " revision " + String(selected).slice(0, 16) + " in inventory", "ok");
+            }).catch(function () {});
+          });
+          revLabel.appendChild(revSelect);
+          info.appendChild(revLabel);
+        }
         row.appendChild(info);
         var actions = document.createElement("div");
         actions.className = "tool-actions";
+        if (source.revisionId && source.revisionId !== source.activeRevisionId) {
+          var activate = document.createElement("button");
+          activate.type = "button";
+          activate.className = "secondary";
+          activate.textContent = source.activeRevisionId ? "Rollback to this" : "Activate revision";
+          activate.addEventListener("click", function () {
+            var actionPath = source.activeRevisionId && source.activeRevisionId !== source.revisionId ? "rollback" : "activate";
+            var body = actionPath === "rollback" ? { revisionId: source.revisionId } : undefined;
+            request("POST", "/api/v1/tenants/" + encodeURIComponent(source.tenantId) + "/sources/" + encodeURIComponent(source.contractName) + "/" + actionPath, body).then(function (res) {
+              if (!res.ok) {
+                setBundleStatus("Failed to update source revision: " + ((res.payload && res.payload.error && res.payload.error.message) || res.status), "error");
+                return;
+              }
+              setBundleStatus("Activated " + source.contractName + " revision " + String(source.revisionId).slice(0, 16), "ok");
+              return loadBundleSources();
+            }).catch(function () {});
+          });
+          actions.appendChild(activate);
+        }
+        var newVersion = document.createElement("button");
+        newVersion.type = "button";
+        newVersion.className = "secondary";
+        newVersion.textContent = "New spec revision";
+        newVersion.addEventListener("click", function () {
+          if (bundleSpecContractInput) bundleSpecContractInput.value = source.contractName;
+          if (bundleSpecBaseUrlInput && source.baseUrl) bundleSpecBaseUrlInput.value = source.baseUrl;
+          if (bundleSpecAllowedHostsInput) bundleSpecAllowedHostsInput.value = (source.allowedHosts || []).join(", ");
+          if (bundleSpecContent) bundleSpecContent.focus();
+          setBundleStatus("Paste or upload a new spec version for " + source.contractName, "ok");
+        });
+        actions.appendChild(newVersion);
         var remove = document.createElement("button");
         remove.type = "button";
         remove.className = "secondary";
@@ -1707,32 +1820,42 @@ export const ADMIN_APP_JS = `(function () {
     syncBundleTenant();
     var tenant = activeBundleTenant();
     if (!tenant) throw new Error("Load contracts and choose a tenant first");
-    var contractsResult = await request("GET", "/api/v1/contracts");
-    if (!contractsResult.ok) throw new Error("Failed to load contracts: HTTP " + contractsResult.status);
-    var allContracts = (contractsResult.payload && contractsResult.payload.contracts) || [];
-    var tenantContracts = allContracts.filter(function (c) { return c.tenantId === tenant; });
+    var sourcesResult = await request("GET", "/api/v1/tenants/" + encodeURIComponent(tenant) + "/sources");
+    if (!sourcesResult.ok) {
+      throw new Error("Failed to load sources: HTTP " + sourcesResult.status);
+    }
+    var sourceList = (sourcesResult.payload && sourcesResult.payload.sources) || [];
     var nextSources = [];
-    for (var i = 0; i < tenantContracts.length; i += 1) {
-      var contract = tenantContracts[i];
-      var toolsRes = await request("GET", "/api/v1/tenants/" + encodeURIComponent(tenant) + "/contracts/" + encodeURIComponent(contract.contractName) + "/tools");
-      var tools = (toolsRes.ok && toolsRes.payload && toolsRes.payload.tools) || [];
-      var previous = bundleSources.filter(function (src) { return src.contractName === contract.contractName; })[0];
+    for (var i = 0; i < sourceList.length; i += 1) {
+      var source = sourceList[i];
+      var previous = bundleSources.filter(function (src) { return src.contractName === source.contractName; })[0];
+      var revisions = source.revisions || [];
+      var selectedRevisionId = previous && previous.selectedRevisionId && revisions.some(function (rev) { return rev.revisionId === previous.selectedRevisionId; })
+        ? previous.selectedRevisionId
+        : (source.activeRevisionId || source.latestRevisionId || "");
+      var loaded = await loadSourceRevisionTools(tenant, source.contractName, selectedRevisionId);
+      var selectedRev = revisions.filter(function (rev) { return rev.revisionId === selectedRevisionId; })[0];
       nextSources.push({
         tenantId: tenant,
-        contractName: contract.contractName,
-        baseUrl: contract.baseUrl,
-        allowedHosts: contract.allowedHosts || [],
-        revisionId: (toolsRes.ok && toolsRes.payload && toolsRes.payload.revisionId) || "",
-        tools: tools,
-        status: tools.length > 0 ? ((toolsRes.ok && toolsRes.payload && toolsRes.payload.revisionId) ? "active" : "uninitialized") : "uninitialized",
-        enabled: previous ? previous.enabled : true
+        contractName: source.contractName,
+        baseUrl: source.destination && source.destination.baseUrl,
+        allowedHosts: (source.destination && source.destination.allowedHosts) || [],
+        revisionId: loaded.revisionId || selectedRevisionId,
+        selectedRevisionId: selectedRevisionId,
+        activeRevisionId: source.activeRevisionId || "",
+        latestRevisionId: source.latestRevisionId || "",
+        revisions: revisions,
+        tools: loaded.tools,
+        status: loaded.status || (selectedRev && selectedRev.status) || (source.activeRevisionId === selectedRevisionId ? "active" : "candidate"),
+        enabled: previous ? previous.enabled : true,
+        persisted: !!source.persisted
       });
     }
     bundleSources = nextSources;
     renderBundleSources();
     renderBundleInventory();
     if (bundleSourcesList && bundleSources.length === 0) {
-      setBundleStatus("No contracts bound for tenant " + tenant, "error");
+      setBundleStatus("No sources for tenant " + tenant + ". Ingest a spec above.", "error");
     } else {
       setBundleStatus("Loaded " + bundleSources.length + " source contract(s)", "ok");
     }
@@ -1762,6 +1885,52 @@ export const ADMIN_APP_JS = `(function () {
     if (modalTitle) modalTitle.textContent = title;
     if (modalContent) modalContent.textContent = JSON.stringify(payload, null, 2);
     if (modal) modal.classList.remove("hidden");
+  }
+
+  async function fetchSourceRevisionTools(tenant, contractName, revisionId) {
+    var url = "/api/v1/tenants/" + encodeURIComponent(tenant) + "/contracts/" + encodeURIComponent(contractName) + "/tools";
+    if (revisionId) url += "?revision=" + encodeURIComponent(revisionId);
+    var res = await request("GET", url);
+    if (!res.ok) return [];
+    return (res.payload && res.payload.tools) || [];
+  }
+
+  async function loadBundleDefinitionIntoComposer(bundle, definition, revisionId) {
+    syncBundleTenant();
+    var tenant = (bundle && bundle.tenantId) || activeBundleTenant();
+    if (bundleTenantInput) bundleTenantInput.value = tenant;
+    if (bundleIdInput) bundleIdInput.value = bundle.id;
+    var maxTools = (definition && definition.maxTools) || bundle.maxTools || 40;
+    if (bundleMaxToolsInput) bundleMaxToolsInput.value = String(maxTools);
+    var refs = (definition && definition.tools) || [];
+    var toolCache = {};
+    var next = [];
+    for (var i = 0; i < refs.length; i += 1) {
+      var ref = refs[i];
+      var key = ref.contract + "@" + (ref.revisionId || "");
+      if (!toolCache[key]) {
+        toolCache[key] = await fetchSourceRevisionTools(tenant, ref.contract, ref.revisionId);
+      }
+      var tool = toolCache[key].filter(function (candidate) { return candidate.name === ref.tool; })[0];
+      next.push({
+        contract: ref.contract,
+        tool: ref.tool,
+        revisionId: ref.revisionId || "",
+        name: ref.name || ref.tool,
+        prefix: ref.prefix || "",
+        description: ref.description !== undefined ? ref.description : ((tool && tool.description) || ""),
+        sourceDescription: (tool && tool.description) || "",
+        descriptionOverride: ref.description,
+        inputSchema: tool ? tool.inputSchema : undefined,
+        method: (tool && tool.method) || "",
+        path: (tool && tool.path) || "",
+        projection: ref.projection,
+        cache: ref.cache
+      });
+    }
+    bundleSelection = next;
+    renderBundleComposer();
+    setBundleStatus("Loaded bundle " + bundle.id + (revisionId ? " revision " + String(revisionId).slice(0, 16) : "") + " into composer as a new version", "ok");
   }
 
   async function loadBundles() {
@@ -1797,6 +1966,10 @@ export const ADMIN_APP_JS = `(function () {
         if (bundle.activeRevisionId) {
           var revBadge = document.createElement("span"); revBadge.className = "badge"; revBadge.textContent = "active rev " + String(bundle.activeRevisionId).slice(0, 14); header.appendChild(revBadge);
         }
+        var outdatedCount = (bundle.tools || []).filter(function (tool) { return tool.sourceOutdated; }).length;
+        if (outdatedCount > 0) {
+          var staleBadge = document.createElement("span"); staleBadge.className = "badge warn"; staleBadge.textContent = outdatedCount + " stale source pin(s)"; header.appendChild(staleBadge);
+        }
         info.appendChild(header);
         var desc = document.createElement("div"); desc.className = "tool-desc";
         desc.textContent = (bundle.toolCount || 0) + " tool(s) · scopes: " + ((bundle.requiredScopes || []).join(", ") || "none") + " · hosts: " + ((bundle.destination && bundle.destination.allowedHosts) || []).join(", ");
@@ -1829,6 +2002,71 @@ export const ADMIN_APP_JS = `(function () {
           btn.addEventListener("click", action(handler));
           actions.appendChild(btn);
         }
+        addAction("Load into composer / new version", async function () {
+          var chosenId = revisionSelect.value;
+          var chosenRevision = (bundle.revisions || []).filter(function (rev) { return rev.revisionId === chosenId; })[0];
+          var definition = (chosenRevision && chosenRevision.definition) || bundle.definition;
+          if (!definition) {
+            setBundleStatus("No editable definition is available for bundle " + bundle.id, "error");
+            return;
+          }
+          await loadBundleDefinitionIntoComposer(bundle, definition, chosenId);
+        });
+        addAction("Diff revisions", async function () {
+          var query = "?to=" + encodeURIComponent(revisionSelect.value);
+          if (bundle.activeRevisionId) query += "&from=" + encodeURIComponent(bundle.activeRevisionId);
+          var res = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/diff" + query));
+          show("Bundle revision diff", res);
+          if (res.ok) {
+            showProposalModal("Bundle revision diff: " + bundle.id, res.payload);
+            setBundleStatus("Loaded diff for bundle " + bundle.id, "ok");
+          } else {
+            setBundleStatus("Diff failed: HTTP " + res.status, "error");
+          }
+        });
+        addAction("Refresh source pins", async function () {
+          var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/refresh-pins"), { revisionId: revisionSelect.value });
+          show("Refresh bundle source pins", res);
+          if (!res.ok) {
+            setBundleStatus("Refresh pins failed: " + ((res.payload && res.payload.error && res.payload.error.message) || ("HTTP " + res.status)), "error");
+            return;
+          }
+          var changed = (res.payload && res.payload.changedPins) || [];
+          showProposalModal("Source pin updates: " + bundle.id, res.payload);
+          if (changed.length === 0) {
+            setBundleStatus("All source pins for " + bundle.id + " are current", "ok");
+            return;
+          }
+          if (window.confirm("Load " + changed.length + " updated source pin(s) into the composer?")) {
+            await loadBundleDefinitionIntoComposer(bundle, res.payload.definition, revisionSelect.value);
+            setBundleStatus("Loaded upgraded source pins into composer for " + bundle.id, "ok");
+          }
+        });
+        addAction("Connect MCP", async function () {
+          var res = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/connect"));
+          show("Bundle MCP connection", res);
+          if (!res.ok) {
+            setBundleStatus("Connection details failed: HTTP " + res.status, "error");
+            return;
+          }
+          showProposalModal("Connect MCP server: " + bundle.id, res.payload);
+          if (res.payload && res.payload.ready) {
+            setBundleStatus("MCP ready at " + res.payload.mcp.url + " · " + res.payload.toolCount + " tool(s)", "ok");
+          } else {
+            setBundleStatus("MCP endpoint not active: " + ((res.payload && res.payload.notice) || bundle.id), "error");
+          }
+        });
+        addAction("Test tools/list", async function () {
+          var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/mcp/test"));
+          show("MCP tools/list test", res);
+          if (!res.ok) {
+            setBundleStatus("MCP tools/list failed: " + ((res.payload && res.payload.error && res.payload.error.message) || ("HTTP " + res.status)), "error");
+            return;
+          }
+          var names = (res.payload && res.payload.toolNames) || [];
+          showProposalModal("MCP tools/list: " + bundle.id, res.payload);
+          setBundleStatus("tools/list returned " + names.length + " tool(s)" + (res.payload && res.payload.matchesPreview ? " (matches preview)" : " (differs from preview)") + ": " + names.join(", "), res.payload && res.payload.matchesPreview ? "ok" : "error");
+        });
         addAction("Activate revision", async function () {
           var res = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/activate"), { revisionId: revisionSelect.value });
           show("Bundle activate", res);
@@ -1942,6 +2180,14 @@ export const ADMIN_APP_JS = `(function () {
       await loadBundles();
       return;
     }
+    var diffRes = await request("POST", tenantScopedPath("/bundles/" + encodeURIComponent(id) + "/diff"), { tools: tools, maxTools: maxTools });
+    if (diffRes.ok && diffRes.payload && diffRes.payload.diff) {
+      showProposalModal("Bundle change preview: " + id, diffRes.payload);
+      if (!window.confirm("Publish this revision of bundle '" + id + "'?")) {
+        setBundleStatus("Publish cancelled after reviewing the diff", "ok");
+        return;
+      }
+    }
     var body = { id: id, tools: tools, maxTools: maxTools, autoActivate: true };
     var result = await request("POST", tenantScopedPath("/bundles"), body);
     show("Bundle publish", result);
@@ -1954,40 +2200,72 @@ export const ADMIN_APP_JS = `(function () {
     await loadBundles();
   }
 
+  function renderSpecDiagnostics(payload, fallbackMessage) {
+    if (!bundleSpecDiagnostics) return;
+    if (payload && Array.isArray(payload.diagnostics) && payload.diagnostics.length > 0) {
+      bundleSpecDiagnostics.textContent = JSON.stringify(payload.diagnostics, null, 2);
+      return;
+    }
+    if (payload && payload.error) {
+      bundleSpecDiagnostics.textContent = JSON.stringify(payload, null, 2);
+      return;
+    }
+    bundleSpecDiagnostics.textContent = fallbackMessage || "No diagnostics.";
+  }
+
   async function ingestSpec() {
     syncBundleTenant();
     var contract = (bundleSpecContractInput && bundleSpecContractInput.value || "").trim();
-    if (!contract) throw new Error("Spec intake requires a bound contract name");
     var specUrl = (bundleSpecUrlInput && bundleSpecUrlInput.value || "").trim();
+    var baseUrl = (bundleSpecBaseUrlInput && bundleSpecBaseUrlInput.value || "").trim();
+    var allowedHosts = (bundleSpecAllowedHostsInput && bundleSpecAllowedHostsInput.value || "").trim();
+    var strict = bundleSpecStrictInput ? !!bundleSpecStrictInput.checked : true;
+    var activate = bundleSpecActivateInput ? !!bundleSpecActivateInput.checked : false;
     var content = (bundleSpecContent && bundleSpecContent.value || "").trim();
     var file = bundleSpecFileInput && bundleSpecFileInput.files && bundleSpecFileInput.files[0];
+    if (file && (specUrl || content)) throw new Error("Provide a spec file, URL, or pasted content, not more than one");
+    if (!file && !specUrl && !content) throw new Error("Provide spec file, URL, or pasted content");
+    if (!file && specUrl && content) throw new Error("Provide either spec URL or pasted content, not both");
+    if (bundleSpecDiagnostics) bundleSpecDiagnostics.textContent = "";
     if (file) {
       var form = new FormData();
-      form.append("contract", contract);
-      if (bundleSpecUrlInput && bundleSpecUrlInput.value.trim()) form.append("url", specUrl);
+      if (contract) form.append("contract", contract);
+      if (baseUrl) form.append("baseUrl", baseUrl);
+      if (allowedHosts) form.append("allowedHosts", allowedHosts);
+      form.append("strict", String(strict));
+      form.append("activate", String(activate));
       form.append("file", file);
       var uploadRes = await request("POST", tenantScopedPath("/specs"), form);
       show("Spec intake", uploadRes);
       if (!uploadRes.ok) {
+        renderSpecDiagnostics(uploadRes.payload, "Spec intake failed");
         setBundleStatus("Spec intake failed: HTTP " + uploadRes.status + (uploadRes.payload && uploadRes.payload.error ? " · " + uploadRes.payload.error.code : ""), "error");
         return;
       }
-      setBundleStatus("Spec file ingested for " + contract + " (" + ((uploadRes.payload && uploadRes.payload.toolCount) || 0) + " tools)", "ok");
+      renderSpecDiagnostics(uploadRes.payload, "Compiled without diagnostics.");
+      if (bundleSpecContractInput && !contract) bundleSpecContractInput.value = uploadRes.payload.contractName || "";
+      setBundleStatus("Spec file ingested for " + uploadRes.payload.contractName + " (" + ((uploadRes.payload && uploadRes.payload.toolCount) || 0) + " tools) · " + uploadRes.payload.status, "ok");
       await loadContracts();
       await loadBundleSources();
       return;
     }
-    if (!specUrl && !content) throw new Error("Provide spec URL, pasted content, or a file");
-    if (specUrl && content) throw new Error("Provide either spec URL or content, not both");
-    var body = { contract: contract };
+    var body = {};
+    if (contract) body.contract = contract;
+    if (baseUrl) body.baseUrl = baseUrl;
+    if (allowedHosts) body.allowedHosts = allowedHosts.split(/[\\s,]+/).map(function (host) { return host.trim(); }).filter(Boolean);
+    body.strict = strict;
+    body.activate = activate;
     if (specUrl) body.url = specUrl; else body.content = content;
     var result = await request("POST", tenantScopedPath("/specs"), body);
     show("Spec intake", result);
     if (!result.ok) {
-      setBundleStatus("Spec intake failed: HTTP " + result.status + (result.payload && result.payload.error ? " · " + result.payload.error.code : ""), "error");
+      renderSpecDiagnostics(result.payload, "Spec intake failed");
+      setBundleStatus("Spec intake failed: HTTP " + result.status + (result.payload && result.payload.error ? " · " + result.payload.error.code + " · " + result.payload.error.message : ""), "error");
       return;
     }
-    setBundleStatus("Spec ingested for " + contract + " (" + ((result.payload && result.payload.toolCount) || 0) + " tools)", "ok");
+    renderSpecDiagnostics(result.payload, "Compiled without diagnostics.");
+    if (bundleSpecContractInput && !contract) bundleSpecContractInput.value = result.payload.contractName || "";
+    setBundleStatus("Spec ingested for " + result.payload.contractName + " (" + ((result.payload && result.payload.toolCount) || 0) + " tools) · " + result.payload.status, "ok");
     await loadContracts();
     await loadBundleSources();
   }
@@ -2683,13 +2961,13 @@ export const ADMIN_APP_JS = `(function () {
             return (
               "# " +
               inst.description +
-              "\n" +
+              "\\n" +
               inst.bashExport +
-              "\n# PowerShell:\n" +
+              "\\n# PowerShell:\\n" +
               inst.powershellExport
             );
           })
-          .join("\n\n");
+          .join("\\n\\n");
         envContent.textContent = lines;
         envContainer.classList.remove("hidden");
       } else {

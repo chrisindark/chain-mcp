@@ -2,6 +2,8 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { compileOpenApi } from "@chainmcp/compiler";
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
+import { MemoryStorageDriver } from "@chainmcp/storage";
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_TOKEN,
@@ -255,6 +257,209 @@ describe("admin spec intake route", () => {
     ).toBe("candidate");
   });
 
+  it("creates unbound sources, derives names, and manages revision lifecycle", async () => {
+    const { admin, gateway } = makeAdmin({ contracts: [] });
+
+    const created = await admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/specs`, "POST", {
+        body: {
+          content: USERS_SPEC,
+          baseUrl: "https://api.example.com",
+          activate: true,
+        },
+      }),
+    );
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      contractName: string;
+      revisionId: string;
+      status: string;
+      destination: { baseUrl: string; allowedHosts: string[] };
+    };
+    expect(createdBody).toMatchObject({
+      contractName: "users-api",
+      status: "active",
+      destination: {
+        baseUrl: "https://api.example.com",
+        allowedHosts: ["api.example.com"],
+      },
+    });
+    const firstRevisionId = createdBody.revisionId;
+
+    const sourcesRes = await admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/sources`),
+    );
+    expect(sourcesRes.status).toBe(200);
+    const sourcesBody = (await sourcesRes.json()) as {
+      sources: Array<{
+        contractName: string;
+        persisted: boolean;
+        activeRevisionId: string;
+        revisions: Array<{ revisionId: string; active: boolean }>;
+      }>;
+    };
+    expect(sourcesBody.sources).toHaveLength(1);
+    expect(sourcesBody.sources[0]).toMatchObject({
+      contractName: "users-api",
+      persisted: true,
+      activeRevisionId: firstRevisionId,
+    });
+    expect(sourcesBody.sources[0]?.revisions[0]?.active).toBe(true);
+
+    const toolsRes = await admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/contracts/users-api/tools`),
+    );
+    expect(toolsRes.status).toBe(200);
+    expect(
+      ((await toolsRes.json()) as { tools: unknown[] }).tools,
+    ).toHaveLength(2);
+
+    const updated = await admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/specs`, "POST", {
+        body: { contract: "users-api", content: ORDERS_SPEC },
+      }),
+    );
+    expect(updated.status).toBe(201);
+    const updatedBody = (await updated.json()) as {
+      revisionId: string;
+      status: string;
+    };
+    expect(updatedBody.status).toBe("draft");
+    expect(updatedBody.revisionId).not.toBe(firstRevisionId);
+    expect(
+      gateway.getRegistry().getActiveRevision(TENANT, "users-api")?.revisionId,
+    ).toBe(firstRevisionId);
+
+    const draftDetail = await admin.handle(
+      adminRequest(
+        `/api/v1/tenants/${TENANT}/sources/users-api?revision=${encodeURIComponent(updatedBody.revisionId)}`,
+      ),
+    );
+    expect(draftDetail.status).toBe(200);
+    const draftBody = (await draftDetail.json()) as {
+      selectedRevisionId: string;
+      tools: Array<{ name: string }>;
+    };
+    expect(draftBody.selectedRevisionId).toBe(updatedBody.revisionId);
+    expect(draftBody.tools.map((tool) => tool.name)).toEqual(["listOrders"]);
+
+    const activate = await admin.handle(
+      adminRequest(
+        `/api/v1/tenants/${TENANT}/sources/users-api/revisions/${encodeURIComponent(updatedBody.revisionId)}/activate`,
+        "POST",
+      ),
+    );
+    expect(activate.status).toBe(200);
+    expect(
+      gateway.getRegistry().getActiveRevision(TENANT, "users-api")?.revisionId,
+    ).toBe(updatedBody.revisionId);
+
+    const rollback = await admin.handle(
+      adminRequest(
+        `/api/v1/tenants/${TENANT}/sources/users-api/rollback`,
+        "POST",
+        {
+          body: { revisionId: firstRevisionId },
+        },
+      ),
+    );
+    expect(rollback.status).toBe(200);
+    expect(
+      gateway.getRegistry().getActiveRevision(TENANT, "users-api")?.revisionId,
+    ).toBe(firstRevisionId);
+  });
+
+  it("restores persisted sources and bundles across a gateway restart", async () => {
+    const storageDriver = new MemoryStorageDriver();
+    await storageDriver.init();
+    const pair = () => {
+      const revisionStore = new KeyValueRevisionStore({
+        store: storageDriver.getKeyValueStore("test_studio_revisions"),
+      });
+      const gateway = new DynamicGateway({
+        revisionIds: "content",
+        revisionStore,
+      });
+      const fixture = makeAdmin({
+        gateway,
+        storageDriver,
+        contracts: [],
+      });
+      return fixture;
+    };
+
+    const first = pair();
+    const sourceRes = await first.admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/specs`, "POST", {
+        body: {
+          contract: "users",
+          content: USERS_SPEC,
+          baseUrl: "https://api.example.com",
+          activate: true,
+        },
+      }),
+    );
+    expect(sourceRes.status).toBe(201);
+    const sourceBody = (await sourceRes.json()) as { revisionId: string };
+    const bundleRes = await first.admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/bundles`, "POST", {
+        body: {
+          id: "core",
+          tools: [
+            {
+              contract: "users",
+              tool: "listUsers",
+              revisionId: sourceBody.revisionId,
+              prefix: "users",
+            },
+          ],
+        },
+      }),
+    );
+    expect(bundleRes.status).toBe(201);
+
+    const second = pair();
+    const restore = await second.admin.restore();
+    expect(restore.failures).toEqual([]);
+    expect(restore.restored.length).toBeGreaterThanOrEqual(2);
+    expect(
+      second.gateway.getRegistry().getActiveRevision(TENANT, "users")
+        ?.revisionId,
+    ).toBe(sourceBody.revisionId);
+    expect(
+      second.gateway.getRegistry().getActiveRevision(TENANT, "bundle:core")
+        ?.status,
+    ).toBe("active");
+
+    const listedSources = await second.admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/sources`),
+    );
+    expect(listedSources.status).toBe(200);
+    const sourcesPayload = (await listedSources.json()) as {
+      sources: Array<{ contractName: string; activeRevisionId: string }>;
+    };
+    expect(sourcesPayload.sources).toMatchObject([
+      { contractName: "users", activeRevisionId: sourceBody.revisionId },
+    ]);
+
+    const bundleDetail = await second.admin.handle(
+      adminRequest(`/api/v1/tenants/${TENANT}/bundles/core`),
+    );
+    expect(bundleDetail.status).toBe(200);
+    expect(await bundleDetail.json()).toMatchObject({
+      id: "core",
+      status: "active",
+      toolCount: 1,
+    });
+
+    const tools = second.gateway.listTools({
+      tenantId: TENANT,
+      requestId: "restored",
+      principal: { id: "operator", scopes: [] },
+    });
+    expect(tools.map((tool) => tool.name)).toContain("users__listUsers");
+  });
+
   it("fetches URL specs only from the binding destination policy", async () => {
     const specServer = http.createServer((_request, response) => {
       response.writeHead(200, { "content-type": "application/yaml" });
@@ -407,9 +612,9 @@ describe("admin spec intake route", () => {
         body: { contract: "payments", content: USERS_SPEC },
       }),
     );
-    expect(unknownContract.status).toBe(404);
+    expect(unknownContract.status).toBe(400);
     expect(await unknownContract.json()).toMatchObject({
-      error: { code: "ADMIN_CONTRACT_UNKNOWN" },
+      error: { code: "ADMIN_REQUEST_INVALID" },
     });
 
     const both = await admin.handle(

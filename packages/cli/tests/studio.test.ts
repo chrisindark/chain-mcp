@@ -3,6 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { parse as parseYaml } from "yaml";
 
 import { runCli } from "../src/cli.js";
@@ -105,6 +109,354 @@ storage:
     expect(statusJson.storage).toMatchObject({
       connected: true,
       driver: "sqlite",
+    });
+  });
+
+  it("serves each active bundle as a scoped authenticated MCP endpoint with working connect snippets", async () => {
+    const result = await studioCommand({
+      port: 0,
+      host: "127.0.0.1",
+    });
+    activeStudios.push(result);
+    expect(result.ok).toBe(true);
+    const headers = {
+      authorization: `Bearer ${result.token}`,
+      "content-type": "application/json",
+    };
+    const spec = JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Users API", version: "1.0.0" },
+      paths: {
+        "/users": {
+          get: {
+            operationId: "listUsers",
+            summary: "List users",
+            responses: { "200": { description: "Users" } },
+          },
+        },
+        "/users/{userId}": {
+          get: {
+            operationId: "getUser",
+            summary: "Get one user",
+            parameters: [
+              {
+                name: "userId",
+                in: "path",
+                required: true,
+                schema: { type: "string" },
+              },
+            ],
+            responses: { "200": { description: "User" } },
+          },
+        },
+      },
+    });
+    const intake = await fetch(`${result.url}/api/v1/tenants/default/specs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        contract: "users",
+        content: spec,
+        baseUrl: "https://api.example.com",
+        activate: true,
+      }),
+    });
+    expect(intake.status).toBe(201);
+    const intakeBody = (await intake.json()) as { revisionId: string };
+
+    const publish = await fetch(
+      `${result.url}/api/v1/tenants/default/bundles`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: "core",
+          tools: [
+            {
+              contract: "users",
+              tool: "listUsers",
+              revisionId: intakeBody.revisionId,
+              prefix: "users",
+            },
+          ],
+        }),
+      },
+    );
+    expect(publish.status).toBe(201);
+
+    const connectRes = await fetch(
+      `${result.url}/api/v1/tenants/default/bundles/core/connect`,
+      { headers: { authorization: `Bearer ${result.token}` } },
+    );
+    expect(connectRes.status).toBe(200);
+    const connection = (await connectRes.json()) as {
+      ready: boolean;
+      status: string;
+      toolCount: number;
+      toolNames: string[];
+      mcp: {
+        url: string;
+        path: string;
+        transport: string;
+        auth: { envVar: string; header: string };
+        test: { method: string; path: string };
+      };
+      snippets: {
+        claudeDesktop: {
+          json: { mcpServers: Record<string, { args?: string[] }> };
+        };
+        cursor: {
+          json: {
+            mcpServers: Record<
+              string,
+              { url: string; headers: Record<string, string> }
+            >;
+          };
+        };
+        claudeCode: { snippet: string };
+      };
+      envInstructions: Array<{ variable: string }>;
+      eject: { command: string };
+    };
+    const mcpUrl = `${result.url}/mcp/default/core`;
+    expect(connection).toMatchObject({
+      ready: true,
+      status: "active",
+      toolCount: 1,
+      toolNames: ["users__listUsers"],
+      mcp: {
+        url: mcpUrl,
+        path: "/mcp/default/core",
+        transport: "http",
+        auth: { envVar: "CHAINMCP_TOKEN", header: "Authorization" },
+        test: {
+          method: "POST",
+          path: "/api/v1/tenants/default/bundles/core/mcp/test",
+        },
+      },
+      eject: {
+        command: expect.stringContaining("--bundle core"),
+      },
+    });
+    expect(connection.mcp.path).toBe("/mcp/default/core");
+    expect(connection.snippets.cursor.json.mcpServers["bundle-core"]).toEqual({
+      url: mcpUrl,
+      headers: { Authorization: "Bearer ${env:CHAINMCP_TOKEN}" },
+    });
+    expect(
+      connection.snippets.claudeDesktop.json.mcpServers["bundle-core"]?.args,
+    ).toEqual([
+      "-y",
+      "mcp-remote",
+      mcpUrl,
+      "--header",
+      "Authorization: Bearer ${CHAINMCP_TOKEN}",
+    ]);
+    expect(connection.snippets.claudeCode.snippet).toContain(mcpUrl);
+    expect(connection.envInstructions.map((entry) => entry.variable)).toContain(
+      "CHAINMCP_TOKEN",
+    );
+
+    const selftest = await fetch(
+      `${result.url}/api/v1/tenants/default/bundles/core/mcp/test`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${result.token}` },
+      },
+    );
+    expect(selftest.status).toBe(200);
+    expect(await selftest.json()).toMatchObject({
+      ok: true,
+      toolCount: 1,
+      toolNames: ["users__listUsers"],
+      previewToolNames: ["users__listUsers"],
+      matchesPreview: true,
+    });
+
+    const unauthorized = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+      }),
+    });
+    expect(unauthorized.status).toBe(401);
+
+    const client = new Client({
+      name: "studio-bundle-client",
+      version: "1.0.0",
+    });
+    const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+      requestInit: {
+        headers: { Authorization: `Bearer ${result.token}` },
+      },
+    });
+    try {
+      await client.connect(transport);
+      const listing = await client.listTools();
+      expect(listing.tools.map((tool) => tool.name)).toEqual([
+        "users__listUsers",
+      ]);
+      expect(listing.tools[0]?.description).toContain("List users");
+    } finally {
+      await client.close();
+    }
+
+    const inactive = await fetch(
+      `${result.url}/api/v1/tenants/default/bundles`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: "draft-only",
+          autoActivate: false,
+          tools: [
+            {
+              contract: "users",
+              tool: "listUsers",
+              revisionId: intakeBody.revisionId,
+              prefix: "draft",
+            },
+          ],
+        }),
+      },
+    );
+    expect(inactive.status).toBe(201);
+    const inactiveTest = await fetch(
+      `${result.url}/api/v1/tenants/default/bundles/draft-only/mcp/test`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${result.token}` },
+      },
+    );
+    expect(inactiveTest.status).toBe(409);
+    expect(await inactiveTest.json()).toMatchObject({
+      error: { code: "ADMIN_BUNDLE_NOT_ACTIVE" },
+    });
+  });
+
+  it("persists uploaded sources and bundles across Studio restarts with SQLite", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "chainmcp-studio-persist-"));
+    tempDirs.push(dir);
+    const sqlitePath = join(dir, "studio-storage.db");
+    const configPath = join(dir, "gateway.config.yaml");
+    await writeFile(
+      configPath,
+      `
+version: 1
+name: studio-persist-test
+security:
+  allowedUpstreamHosts:
+    - api.example.com
+storage:
+  enabled: true
+  driver: sqlite
+  path: ${sqlitePath}
+`,
+      "utf8",
+    );
+
+    const spec = JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Users API", version: "1.0.0" },
+      paths: {
+        "/users": {
+          get: {
+            operationId: "listUsers",
+            summary: "List users",
+            responses: { "200": { description: "Users" } },
+          },
+        },
+      },
+    });
+
+    const first = await studioCommand({
+      config: configPath,
+      port: 0,
+      host: "127.0.0.1",
+    });
+    expect(first.ok).toBe(true);
+    activeStudios.push(first);
+    const authHeaders = {
+      authorization: `Bearer ${first.token}`,
+      "content-type": "application/json",
+    };
+
+    const intake = await fetch(`${first.url}/api/v1/tenants/default/specs`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        contract: "users",
+        content: spec,
+        baseUrl: "https://api.example.com",
+        activate: true,
+      }),
+    });
+    expect(intake.status).toBe(201);
+    const intakeBody = (await intake.json()) as { revisionId: string };
+
+    const bundle = await fetch(`${first.url}/api/v1/tenants/default/bundles`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: "core",
+        tools: [
+          {
+            contract: "users",
+            tool: "listUsers",
+            revisionId: intakeBody.revisionId,
+            prefix: "users",
+          },
+        ],
+      }),
+    });
+    expect(bundle.status).toBe(201);
+    await first.close?.();
+
+    const second = await studioCommand({
+      config: configPath,
+      port: 0,
+      host: "127.0.0.1",
+    });
+    expect(second.ok).toBe(true);
+    activeStudios.push(second);
+    const secondHeaders = {
+      authorization: `Bearer ${second.token}`,
+    };
+
+    const sources = await fetch(
+      `${second.url}/api/v1/tenants/default/sources`,
+      { headers: secondHeaders },
+    );
+    expect(sources.status).toBe(200);
+    const sourcesBody = (await sources.json()) as {
+      sources: Array<{
+        contractName: string;
+        activeRevisionId: string;
+        persisted: boolean;
+      }>;
+    };
+    expect(sourcesBody.sources).toMatchObject([
+      {
+        contractName: "users",
+        activeRevisionId: intakeBody.revisionId,
+        persisted: true,
+      },
+    ]);
+
+    const bundles = await fetch(
+      `${second.url}/api/v1/tenants/default/bundles/core`,
+      { headers: secondHeaders },
+    );
+    expect(bundles.status).toBe(200);
+    expect(await bundles.json()).toMatchObject({
+      id: "core",
+      status: "active",
+      toolCount: 1,
+      maxTools: 40,
     });
   });
 

@@ -39,6 +39,8 @@ export {
 } from "./store.js";
 export {
   startDeclarativeAdminServer,
+  type DeclarativeAdminServerMcpOptions,
+  type DeclarativeAdminServerMcpToken,
   type DeclarativeAdminServerOptions,
   type RunningDeclarativeAdminServer,
 } from "./server.js";
@@ -68,6 +70,7 @@ export {
   type DeclarativeAdminAuditEvent,
   type DeclarativeAdminAuditEventType,
   type DeclarativeAdminBundleDetail,
+  type DeclarativeAdminBundleConnection,
   type DeclarativeAdminBundleRevisionSummary,
   type DeclarativeAdminBundleStatus,
   type DeclarativeAdminBundleSummary,
@@ -78,6 +81,7 @@ export {
   type DeclarativeAdminDescriptorRevision,
   type DeclarativeAdminDescriptorSummary,
   type DeclarativeAdminErrorCode,
+  type DeclarativeAdminMcpTestResult,
   type DeclarativeAdminEvaluation,
   type DeclarativeAdminOptions,
   type DeclarativeAdminParameterPreview,

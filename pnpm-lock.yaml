@@ -157,6 +157,9 @@ importers:
       "@chainmcp/gateway":
         specifier: workspace:*
         version: link:../gateway
+      "@chainmcp/server":
+        specifier: workspace:*
+        version: link:../server
       "@chainmcp/storage":
         specifier: workspace:*
         version: link:../storage

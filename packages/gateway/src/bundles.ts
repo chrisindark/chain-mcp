@@ -46,6 +46,38 @@ export function readBundleDefinition(
   return raw as BundleDefinition;
 }
 
+/**
+ * Reconstructs the editable publish references from a persisted bundle
+ * definition. `BundleResolvedTool.name` is the visible name, so the original
+ * name override is recovered by stripping the prefix when it is present.
+ */
+export function bundleDefinitionToolReferences(
+  definition: BundleDefinition,
+): BundleToolReference[] {
+  return definition.tools.map((entry) => {
+    const prefix = entry.prefix;
+    let base = entry.name;
+    if (prefix !== undefined && base.startsWith(`${prefix}__`)) {
+      base = base.slice(prefix.length + 2);
+    }
+    const nameOverride = base !== entry.tool ? base : undefined;
+    return {
+      contract: entry.contract,
+      tool: entry.tool,
+      revisionId: entry.revisionId,
+      ...(nameOverride !== undefined ? { name: nameOverride } : {}),
+      ...(prefix !== undefined ? { prefix } : {}),
+      ...(entry.description !== undefined
+        ? { description: entry.description }
+        : {}),
+      ...(entry.projection !== undefined
+        ? { projection: entry.projection }
+        : {}),
+      ...(entry.cache !== undefined ? { cache: entry.cache } : {}),
+    };
+  });
+}
+
 export interface ResolvedBundleSelection {
   readonly contractName: string;
   readonly tools: readonly ToolDefinition[];

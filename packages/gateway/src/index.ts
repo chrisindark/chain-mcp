@@ -19,6 +19,7 @@ export {
   BUNDLE_CONTRACT_PREFIX,
   DEFAULT_BUNDLE_MAX_TOOLS,
   bundleContractName,
+  bundleDefinitionToolReferences,
   isBundleContractName,
   readBundleDefinition,
   resolveBundleSelection,

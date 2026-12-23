@@ -68,17 +68,72 @@ falls back to the standard `chainmcp.config.yaml` discovery used by `serve`.
 
 From the resolved file it reads two things:
 
-- **`storage`** — the shared `@chainmcp/storage` block (`memory` or `sqlite`
-  with `path`). With no configuration, or with storage disabled, Studio runs on
-  an in-memory driver, so revisions, telemetry, and curation state do not
-  survive a restart.
+- **`storage`** — the shared `@chainmcp/storage` block (`memory`, `sqlite` with
+  `path`, or `postgres` with `url` and optional `ssl`). With no configuration, or
+  with storage disabled, Studio runs on an in-memory driver, so revisions,
+  telemetry, and curation state do not survive a restart.
 - **Gateway contract bindings** — each `contracts[]` entry's `tenantId`,
-  `name`, and `destination.baseUrl` / `allowedHosts`. These are what the tool
-  list, curation, and test-firing panels operate on. A server config with no
-  gateway bindings opens the console with zero contracts.
+  `name`, and `destination.baseUrl` / `allowedHosts`. Configured specs are
+  materialized into the source catalogue at startup when they compile.
 
-Descriptor revisions are stored through `StorageDescriptorRevisionStore`, so a
-SQLite-backed Studio keeps revision history and proposals across restarts.
+The local development database is **PostgreSQL 17.12**; managed deployments use
+**Supabase** through the same `storage.driver: postgres` block and connection
+URL. Supabase requires the optional `pg` peer dependency in the runtime image
+(`pnpm add pg`) and, for direct connections, `ssl: true` as appropriate for the
+project's pooler URL. Example local configuration:
+
+```yaml
+storage:
+  enabled: true
+  driver: postgres
+  url: postgres://chainmcp:${CHAINMCP_DB_PASSWORD}@127.0.0.1:5432/chainmcp
+```
+
+Descriptor revisions are stored through `StorageDescriptorRevisionStore`, spec
+sources are persisted in the `chainmcp_admin_sources` key-value namespace, and
+Studio records bundle revisions in a content-addressed revision registry
+(`chainmcp.revisionRegistry.namespace` when enabled, otherwise
+`chainmcp_studio_revisions`). On restart, Studio recompiles persisted source
+specs, restores active source revisions, and re-materializes bundle revisions
+so saved configurations and their editable definitions remain available.
+
+## Bundle MCP endpoints
+
+Studio mounts each active bundle as its own MCP server endpoint on the same
+port as the console:
+
+```
+http://127.0.0.1:<port>/mcp/<tenant>/<bundleId>
+```
+
+The endpoint speaks Streamable HTTP (and the legacy SSE transport) and exposes
+only the tools of that bundle's active `bundle:<id>` revision. The scoped
+runtime resolves the active revision per call, so activating a new revision,
+rolling back, or disabling the bundle takes effect without restarting Studio.
+Requests require `Authorization: Bearer <token>` using the Studio bearer token
+(or a token passed via `mcp.tokens` to `startDeclarativeAdminServer` when
+embedding the server). A client holding a valid token for the tenant receives
+the scopes required by the bundle's active tools (bundle-level capability);
+tools still execute through the normal gateway authorization pipeline.
+
+`GET /api/v1/tenants/{tenant}/bundles/{id}/connect` returns the exact endpoint
+URL, auth instructions, `CHAINMCP_TOKEN` env setup, Claude Desktop / Cursor /
+Claude Code snippets (default `transport=http`, `transport=sse` also supported),
+and an `eject --bundle` command hint. Snippets never embed credentials; they
+reference `${CHAINMCP_TOKEN}` and list the export step. The connect response
+marks `ready` only when the bundle is active; draft, proposal, rejected, or
+disabled bundles return `ready: false` with a notice, and the MCP endpoint
+returns `409 ADMIN_BUNDLE_NOT_ACTIVE` until a revision is active. Unknown
+bundles return `404 ADMIN_BUNDLE_UNKNOWN`. `POST
+/api/v1/tenants/{tenant}/bundles/{id}/mcp/test` lists tools through the same
+scoped runtime and reports whether the names match the bundle preview.
+
+The endpoint is bound to the same Host/Origin/auth protections as the console:
+it rejects missing or invalid bearer tokens with `401`, and it is intended for
+local Studio use. The zip-export / managed-hosting roadmap is tracked as P1-13
+and P1-14; the connect panel's export command uses the standalone
+`chainmcp eject --bundle` path, which requires a gateway config with shared
+storage and `revisionRegistry.enabled: true`.
 
 ## Panels
 
@@ -103,30 +158,47 @@ SQLite-backed Studio keeps revision history and proposals across restarts.
   approve (publish) or reject them.
 - **Builder** — validate, preview, and publish descriptor sets against the bound
   contracts.
+- **Bundles** — ingest a new OpenAPI spec (file, pasted content, or URL) with a
+  destination policy, activate or roll back source revisions, pick operations
+  across sources, preview the exact `tools/list`, publish directly or as a HITL
+  proposal, reopen a saved bundle as a new version, review revision diffs, and
+  refresh stale source pins to the latest active source revision. Each saved
+  bundle also exposes **Connect MCP** (endpoint URL, bearer auth instructions,
+  client snippets, and self-host export hint) and **Test tools/list** against
+  the live scoped runtime.
 
 ## Admin API
 
 The console only calls the documented HTTP API, so the same operations are
 scriptable:
 
-| Method   | Route                                                                  | Purpose                                     |
-| -------- | ---------------------------------------------------------------------- | ------------------------------------------- |
-| GET      | `/api/v1/status`                                                       | Studio and storage status (unauthenticated) |
-| GET      | `/api/v1/healthz`                                                      | Liveness (unauthenticated)                  |
-| GET      | `/api/v1/contracts`                                                    | Contracts visible to the token              |
-| GET      | `/api/v1/telemetry`, `/api/v1/telemetry/metrics`                       | Event query and aggregates                  |
-| GET      | `/api/v1/diagnostics`                                                  | Telemetry-driven optimization hints         |
-| GET      | `/api/v1/export/snippets`                                              | Client snippets with credentials redacted   |
-| GET      | `/api/v1/proposals`                                                    | Pending agent proposals                     |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                  | Tools, schemas, and active status           |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | One tool                                    |
-| PATCH    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | Enable or disable one tool                  |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}/test`      | Test-fire against upstream                  |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/curate`                 | Curate a tool set                           |
-| GET/POST | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals`              | List or create agent proposals              |
-| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}`         | One proposal with its diff                  |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/approve` | Approve and publish the proposal            |
-| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/reject`  | Reject the proposal                         |
+| Method   | Route                                                                  | Purpose                                      |
+| -------- | ---------------------------------------------------------------------- | -------------------------------------------- |
+| GET      | `/api/v1/status`                                                       | Studio and storage status (unauthenticated)  |
+| GET      | `/api/v1/healthz`                                                      | Liveness (unauthenticated)                   |
+| GET      | `/api/v1/contracts`                                                    | Contracts visible to the token               |
+| GET      | `/api/v1/telemetry`, `/api/v1/telemetry/metrics`                       | Event query and aggregates                   |
+| GET      | `/api/v1/diagnostics`                                                  | Telemetry-driven optimization hints          |
+| GET      | `/api/v1/export/snippets`                                              | Client snippets with credentials redacted    |
+| GET      | `/api/v1/proposals`                                                    | Pending agent proposals                      |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools`                  | Tools, schemas, and active status            |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | One tool                                     |
+| PATCH    | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}`           | Enable or disable one tool                   |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/tools/{tool}/test`      | Test-fire against upstream                   |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/curate`                 | Curate a tool set                            |
+| GET/POST | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals`              | List or create agent proposals               |
+| GET      | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}`         | One proposal with its diff                   |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/approve` | Approve and publish the proposal             |
+| POST     | `/api/v1/tenants/{tenant}/contracts/{contract}/proposals/{id}/reject`  | Reject the proposal                          |
+| GET      | `/api/v1/tenants/{tenant}/sources`                                     | Spec source catalogue with revisions         |
+| POST     | `/api/v1/tenants/{tenant}/sources`                                     | Alias for spec intake                        |
+| GET      | `/api/v1/tenants/{tenant}/sources/{contract}`                          | Source detail and selected revision tools    |
+| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/revisions/{id}/activate`  | Activate a source revision                   |
+| POST     | `/api/v1/tenants/{tenant}/sources/{contract}/rollback`                 | Roll back a source revision (`revisionId`)   |
+| POST     | `/api/v1/tenants/{tenant}/specs`                                       | Create/update an OpenAPI source revision     |
+| GET/POST | `/api/v1/tenants/{tenant}/bundles/{id}/diff`                           | Diff bundle revisions or a candidate change  |
+| POST     | `/api/v1/tenants/{tenant}/bundles/{id}/refresh-pins`                   | Preview latest source pins                   |
+| GET      | `/api/v1/tenants/{tenant}/bundles/{id}/revisions/{revision}`           | One bundle revision with editable definition |
 
 The descriptor routes (`validate`, `preview`, `publish`, `rollback`,
 `revisions`) and their request shapes are documented once in
@@ -164,16 +236,17 @@ so a scoped token receives `403` for another tenant.
 
 ## Limitations
 
-- **Single-process storage.** Memory and SQLite drivers have no cross-process
-  lock and SQLite is a single writer. Run one Studio instance per store, and do
-  not point a Studio and a writing gateway at the same file without accepting
-  the write contention.
+- **Concurrency by driver.** Memory and SQLite drivers have no cross-process
+  lock and SQLite is a single writer. Run one Studio instance per SQLite store,
+  and do not point a Studio and a writing gateway at the same file without
+  accepting write contention. PostgreSQL (including Supabase) supports shared
+  Studio/gateway storage; the optional `pg` peer dependency is required.
 - **No accounts or roles.** Authorization is a static bearer token with a
   tenant scope; there is no per-user login, session, or audit UI for reviewer
   identity beyond the token id.
 - **No TLS.** HTTP only. Terminate TLS at a proxy before exposing the surface.
 - **In-memory fallback.** With no `storage` configuration, state is lost on
-  restart, including revisions and proposals.
+  restart, including revisions, sources, bundles, and proposals.
 - **Test-firing is real.** The playground calls the upstream through the
   binding's destination policy and credential provider; it never uses the cache
   and never writes descriptors.

@@ -1,8 +1,17 @@
-import type { FieldSelection, Logger, Tokenizer } from "@chainmcp/core";
+import type {
+  FieldSelection,
+  Logger,
+  Tokenizer,
+  ToolCachePolicy,
+} from "@chainmcp/core";
 import type { CompileDiagnostic, HttpMethod } from "@chainmcp/compiler";
 import type { UpstreamCredentialProvider } from "@chainmcp/auth";
 import type { HostResolver, UpstreamTransport } from "@chainmcp/executor";
 import type { StorageDriver } from "@chainmcp/storage";
+import type {
+  ClientSnippetDefinition,
+  SnippetEnvInstruction,
+} from "./snippets.js";
 import type {
   DeclarativeAuthSchemeMap,
   DeclarativeDescriptorErrorCode,
@@ -89,7 +98,9 @@ export type DeclarativeAdminAuditEventType =
   | "admin_bundle_proposal_created"
   | "admin_bundle_proposal_approved"
   | "admin_bundle_proposal_rejected"
-  | "admin_spec_intake";
+  | "admin_spec_intake"
+  | "admin_source_activate"
+  | "admin_source_rollback";
 
 /**
  * Structured admin audit record. It never contains bearer tokens, descriptor
@@ -175,6 +186,7 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_METHOD_NOT_ALLOWED"
   | "ADMIN_CONTRACT_UNKNOWN"
   | "ADMIN_BUNDLE_UNKNOWN"
+  | "ADMIN_BUNDLE_NOT_ACTIVE"
   | "ADMIN_SPEC_INVALID"
   | "ADMIN_SPEC_FETCH_FAILED"
   | "ADMIN_TOOL_NOT_FOUND"
@@ -500,17 +512,19 @@ export interface DeclarativeAdminSpecToolSummary {
   readonly requiredScopes: readonly string[];
 }
 
-/** Outcome of compiling and recording an OpenAPI draft through spec intake. */
+export type DeclarativeAdminSpecSourceKind = "upload" | "content" | "url";
+
+/** Outcome of compiling and recording an OpenAPI spec through intake. */
 export interface DeclarativeAdminSpecIntakeResult {
   readonly ok: true;
   readonly tenantId: string;
   readonly contractName: string;
-  /** Gateway revision id of the recorded candidate (draft) revision. */
+  /** Gateway revision id of the recorded revision. */
   readonly revisionId: string;
   readonly gatewayRevisionId: string;
-  readonly status: "draft";
+  readonly status: "draft" | "active";
   readonly source: {
-    readonly kind: "upload" | "content" | "url";
+    readonly kind: DeclarativeAdminSpecSourceKind;
     readonly url?: string | undefined;
   };
   readonly sourceHash: string;
@@ -524,6 +538,45 @@ export interface DeclarativeAdminSpecIntakeResult {
   };
 }
 
+export interface DeclarativeAdminSourceRevisionSummary {
+  readonly revisionId: string;
+  readonly createdAt: number;
+  readonly status: ContractRevisionStatus;
+  readonly active: boolean;
+  readonly sourceKind: DeclarativeAdminSpecSourceKind;
+  readonly specUrl?: string | undefined;
+  readonly strict: boolean;
+  readonly sourceHash: string;
+  readonly contractRevision: string;
+  readonly toolCount: number;
+}
+
+export interface DeclarativeAdminSourceSummary {
+  readonly tenantId: string;
+  readonly contractName: string;
+  readonly destination: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+    readonly allowInsecureHttp?: boolean | undefined;
+  };
+  readonly limits?: {
+    readonly timeoutMs?: number | undefined;
+    readonly maxResponseBytes?: number | undefined;
+    readonly maxRequestBytes?: number | undefined;
+    readonly maxRedirects?: number | undefined;
+  };
+  readonly activeRevisionId?: string | undefined;
+  readonly latestRevisionId?: string | undefined;
+  readonly updatedAt: number;
+  readonly persisted: boolean;
+  readonly revisions: readonly DeclarativeAdminSourceRevisionSummary[];
+}
+
+export interface DeclarativeAdminSourceDetail extends DeclarativeAdminSourceSummary {
+  readonly selectedRevisionId?: string | undefined;
+  readonly tools: readonly DeclarativeAdminToolSummary[];
+}
+
 /** One selected tool in a curated bundle (ADR 0038). */
 export interface DeclarativeAdminBundleToolSummary {
   readonly name: string;
@@ -532,6 +585,31 @@ export interface DeclarativeAdminBundleToolSummary {
   readonly sourceTool: string;
   readonly sourceRevisionId: string;
   readonly requiredScopes: readonly string[];
+  readonly prefix?: string | undefined;
+  readonly nameOverride?: string | undefined;
+  readonly descriptionOverride?: string | undefined;
+  readonly sourceDescription?: string | undefined;
+  readonly projection?: FieldSelection | undefined;
+  readonly cache?: ToolCachePolicy | undefined;
+  readonly activeSourceRevisionId?: string | undefined;
+  readonly latestSourceRevisionId?: string | undefined;
+  readonly sourceOutdated?: boolean | undefined;
+}
+
+export interface DeclarativeAdminBundleDefinitionTool {
+  readonly contract: string;
+  readonly tool: string;
+  readonly revisionId: string;
+  readonly name?: string | undefined;
+  readonly prefix?: string | undefined;
+  readonly description?: string | undefined;
+  readonly projection?: FieldSelection | undefined;
+  readonly cache?: ToolCachePolicy | undefined;
+}
+
+export interface DeclarativeAdminBundleDefinition {
+  readonly maxTools: number;
+  readonly tools: readonly DeclarativeAdminBundleDefinitionTool[];
 }
 
 export interface DeclarativeAdminBundleRevisionSummary {
@@ -541,6 +619,8 @@ export interface DeclarativeAdminBundleRevisionSummary {
   readonly toolCount: number;
   readonly toolNames: readonly string[];
   readonly sourceRevisionIds: readonly string[];
+  readonly maxTools: number;
+  readonly definition: DeclarativeAdminBundleDefinition;
   readonly destination: {
     readonly baseUrl: string;
     readonly allowedHosts: readonly string[];
@@ -561,6 +641,8 @@ export interface DeclarativeAdminBundleSummary {
   readonly status: DeclarativeAdminBundleStatus;
   readonly activeRevisionId?: string | undefined;
   readonly latestRevisionId: string;
+  readonly maxTools: number;
+  readonly definition: DeclarativeAdminBundleDefinition;
   readonly toolCount: number;
   readonly tools: readonly DeclarativeAdminBundleToolSummary[];
   readonly destination: {
@@ -568,6 +650,56 @@ export interface DeclarativeAdminBundleSummary {
     readonly allowedHosts: readonly string[];
   };
   readonly requiredScopes: readonly string[];
+}
+
+export interface DeclarativeAdminBundleConnection {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly contractName: string;
+  readonly status: DeclarativeAdminBundleStatus;
+  readonly ready: boolean;
+  readonly activeRevisionId?: string | undefined;
+  readonly latestRevisionId: string;
+  readonly toolCount: number;
+  readonly toolNames: readonly string[];
+  readonly mcp: {
+    readonly url: string;
+    readonly path: string;
+    readonly transport: "http" | "sse";
+    readonly auth: {
+      readonly type: "bearer";
+      readonly header: "Authorization";
+      readonly envVar: "CHAINMCP_TOKEN";
+      readonly note: string;
+    };
+    readonly test: {
+      readonly method: "POST";
+      readonly path: string;
+    };
+  };
+  readonly snippets: {
+    readonly claudeDesktop: ClientSnippetDefinition;
+    readonly cursor: ClientSnippetDefinition;
+    readonly claudeCode: ClientSnippetDefinition;
+  };
+  readonly envInstructions: readonly SnippetEnvInstruction[];
+  readonly eject: {
+    readonly command: string;
+    readonly note: string;
+  };
+  readonly notice?: string | undefined;
+}
+
+export interface DeclarativeAdminMcpTestResult {
+  readonly ok: true;
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly transport: "http";
+  readonly toolCount: number;
+  readonly toolNames: readonly string[];
+  readonly previewToolNames: readonly string[];
+  readonly matchesPreview: boolean;
 }
 
 export interface DeclarativeAdminBundleDetail extends DeclarativeAdminBundleSummary {
@@ -636,7 +768,8 @@ export interface DeclarativeAdminRestoreSkip {
   readonly tenantId: string;
   readonly contractName: string;
   readonly revisionId: string;
-  readonly reason: "already_active" | "descriptors_invalid";
+  readonly reason:
+    "already_active" | "descriptors_invalid" | "already_materialized";
 }
 
 export interface DeclarativeAdminRestoreFailure {

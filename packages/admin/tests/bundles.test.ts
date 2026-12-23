@@ -534,6 +534,238 @@ describe("admin bundle preview, proposals, snippets, and Studio workflow", () =>
     ).toBe(true);
   });
 
+  it("returns editable bundle definitions, detects stale source pins, diffs revisions, and refreshes pins", async () => {
+    const { admin, gateway } = makeAdmin();
+    await seedSources(gateway);
+    const ordersRevisionId = gateway
+      .getRegistry()
+      .getActiveRevision(TENANT, "orders")?.revisionId;
+    expect(ordersRevisionId).toBeDefined();
+
+    const published = await admin.handle(
+      adminRequest(BUNDLES_PATH, "POST", {
+        body: {
+          id: "agent-core",
+          maxTools: 10,
+          tools: [
+            {
+              contract: "orders",
+              tool: "listOrders",
+              prefix: "orders",
+              projection: { include: ["id", "status"] },
+            },
+            { contract: "billing", tool: "listInvoices", name: "invoices" },
+          ],
+        },
+      }),
+    );
+    expect(published.status).toBe(201);
+    const publishedBody = (await published.json()) as {
+      activeRevisionId: string;
+    };
+
+    const detailRes = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core`),
+    );
+    const detail = (await detailRes.json()) as {
+      maxTools: number;
+      definition: {
+        maxTools: number;
+        tools: Array<{
+          contract: string;
+          tool: string;
+          revisionId: string;
+          name?: string;
+          prefix?: string;
+          projection?: unknown;
+        }>;
+      };
+      tools: Array<{
+        name: string;
+        prefix?: string;
+        nameOverride?: string;
+        sourceRevisionId: string;
+        sourceOutdated?: boolean;
+        activeSourceRevisionId?: string;
+      }>;
+      revisions: Array<{
+        revisionId: string;
+        maxTools: number;
+        definition: { tools: unknown[] };
+      }>;
+    };
+    expect(detail.maxTools).toBe(10);
+    expect(detail.definition.tools).toEqual([
+      {
+        contract: "orders",
+        tool: "listOrders",
+        revisionId: ordersRevisionId,
+        prefix: "orders",
+        projection: { include: ["id", "status"] },
+      },
+      {
+        contract: "billing",
+        tool: "listInvoices",
+        revisionId: expect.stringMatching(/^rev_/),
+        name: "invoices",
+      },
+    ]);
+    expect(detail.tools[0]).toMatchObject({
+      name: "orders__listOrders",
+      prefix: "orders",
+      sourceRevisionId: ordersRevisionId,
+    });
+    expect(detail.tools[0]?.nameOverride).toBeUndefined();
+    expect(detail.tools[0]?.sourceOutdated).toBeUndefined();
+    expect(detail.tools[1]?.nameOverride).toBe("invoices");
+    expect(detail.revisions[0]).toMatchObject({
+      revisionId: publishedBody.activeRevisionId,
+      maxTools: 10,
+    });
+    expect(detail.revisions[0]?.definition.tools).toHaveLength(2);
+
+    const updatedOrders = await gateway.publishContract({
+      tenantId: TENANT,
+      contractName: "orders",
+      tools: [
+        codeTool("listOrders", "List orders", ["orders:read"]),
+        codeTool("getOrder", "Get one order", ["orders:read"]),
+      ],
+      destinationPolicy: {
+        baseUrl: "https://api.orders.example",
+        allowedHosts: ["api.orders.example", "api.shared.example"],
+      },
+    });
+    expect(updatedOrders.revisionId).not.toBe(ordersRevisionId);
+
+    const staleRes = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core`),
+    );
+    const staleDetail = (await staleRes.json()) as {
+      tools: Array<{
+        sourceContract: string;
+        sourceRevisionId: string;
+        sourceOutdated?: boolean;
+        activeSourceRevisionId?: string;
+      }>;
+    };
+    expect(staleDetail.tools[0]).toMatchObject({
+      sourceContract: "orders",
+      sourceRevisionId: ordersRevisionId,
+      sourceOutdated: true,
+      activeSourceRevisionId: updatedOrders.revisionId,
+    });
+
+    const refreshRes = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/refresh-pins`, "POST", {
+        body: { revisionId: publishedBody.activeRevisionId },
+      }),
+    );
+    expect(refreshRes.status).toBe(200);
+    const refreshed = (await refreshRes.json()) as {
+      changedPins: Array<{
+        contract: string;
+        tool: string;
+        fromRevisionId: string;
+        toRevisionId: string;
+      }>;
+      definition: { maxTools: number; tools: Array<{ revisionId: string }> };
+      preview: { tools: Array<{ name: string; sourceRevisionId: string }> };
+      diff: { changedToolsCount: number };
+    };
+    expect(refreshed.changedPins).toEqual([
+      {
+        contract: "orders",
+        tool: "listOrders",
+        fromRevisionId: ordersRevisionId,
+        toRevisionId: updatedOrders.revisionId,
+      },
+    ]);
+    expect(refreshed.definition.tools[0]?.revisionId).toBe(
+      updatedOrders.revisionId,
+    );
+    expect(refreshed.preview.tools[0]?.sourceRevisionId).toBe(
+      updatedOrders.revisionId,
+    );
+    expect(refreshed.diff.changedToolsCount).toBeGreaterThanOrEqual(1);
+
+    const nextVersion = await admin.handle(
+      adminRequest(BUNDLES_PATH, "POST", {
+        body: {
+          id: "agent-core",
+          tools: refreshed.definition.tools,
+          maxTools: refreshed.definition.maxTools,
+          autoActivate: true,
+        },
+      }),
+    );
+    expect(nextVersion.status).toBe(201);
+    const nextVersionBody = (await nextVersion.json()) as {
+      activeRevisionId: string;
+    };
+    expect(nextVersionBody.activeRevisionId).not.toBe(
+      publishedBody.activeRevisionId,
+    );
+
+    const diffRes = await admin.handle(
+      adminRequest(
+        `${BUNDLES_PATH}/agent-core/diff?from=${encodeURIComponent(publishedBody.activeRevisionId)}&to=${encodeURIComponent(nextVersionBody.activeRevisionId)}`,
+      ),
+    );
+    expect(diffRes.status).toBe(200);
+    const diffBody = (await diffRes.json()) as {
+      from: { revisionId: string } | null;
+      to: { revisionId: string };
+      diff: {
+        changedToolsCount: number;
+        toolDiffs: Array<{
+          toolName: string;
+          changeType: string;
+          changes: { source?: { before: string; after: string } };
+        }>;
+      };
+    };
+    expect(diffBody.from?.revisionId).toBe(publishedBody.activeRevisionId);
+    expect(diffBody.to.revisionId).toBe(nextVersionBody.activeRevisionId);
+    expect(diffBody.diff.changedToolsCount).toBeGreaterThanOrEqual(1);
+    expect(
+      diffBody.diff.toolDiffs.find(
+        (tool) => tool.toolName === "orders__listOrders",
+      ),
+    ).toMatchObject({
+      changeType: "modified",
+      changes: {
+        source: {
+          before: `orders.listOrders@${ordersRevisionId}`,
+          after: `orders.listOrders@${updatedOrders.revisionId}`,
+        },
+      },
+    });
+
+    const previewDiffRes = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/diff`, "POST", {
+        body: {
+          tools: refreshed.definition.tools,
+          maxTools: refreshed.definition.maxTools,
+        },
+      }),
+    );
+    expect(previewDiffRes.status).toBe(200);
+    expect(await previewDiffRes.json()).toMatchObject({
+      bundleId: "agent-core",
+      baseRevisionId: nextVersionBody.activeRevisionId,
+    });
+
+    const finalDetail = (await (
+      await admin.handle(adminRequest(`${BUNDLES_PATH}/agent-core`))
+    ).json()) as {
+      revisions: unknown[];
+      tools: Array<{ sourceOutdated?: boolean }>;
+    };
+    expect(finalDetail.revisions).toHaveLength(2);
+    expect(finalDetail.tools[0]?.sourceOutdated).toBeUndefined();
+  });
+
   it("returns bundle-scoped snippets and exposes the Studio bundle workflow controls", async () => {
     const { admin, gateway } = makeAdmin({
       configPath: "/workspace/gateway.config.yaml",
@@ -578,6 +810,73 @@ describe("admin bundle preview, proposals, snippets, and Studio workflow", () =>
     );
     expect(missingSnippets.status).toBe(404);
 
+    const connectRes = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/connect`),
+    );
+    expect(connectRes.status).toBe(200);
+    const connection = (await connectRes.json()) as {
+      ready: boolean;
+      status: string;
+      toolNames: string[];
+      mcp: {
+        url: string;
+        path: string;
+        transport: string;
+        auth: { envVar: string };
+      };
+      snippets: {
+        cursor: { json: { mcpServers: Record<string, { url: string }> } };
+      };
+      eject: { command: string };
+    };
+    expect(connection).toMatchObject({
+      ready: true,
+      status: "active",
+      toolNames: ["orders__listOrders"],
+      mcp: {
+        url: "http://127.0.0.1:3341/mcp/tenant-a/agent-core",
+        path: "/mcp/tenant-a/agent-core",
+        transport: "http",
+        auth: { envVar: "CHAINMCP_TOKEN" },
+      },
+    });
+    expect(
+      connection.snippets.cursor.json.mcpServers["bundle-agent-core"]?.url,
+    ).toBe("http://127.0.0.1:3341/mcp/tenant-a/agent-core");
+    expect(connection.eject.command).toContain("--bundle agent-core");
+
+    const mcpTest = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/agent-core/mcp/test`, "POST"),
+    );
+    expect(mcpTest.status).toBe(200);
+    expect(await mcpTest.json()).toMatchObject({
+      ok: true,
+      toolCount: 1,
+      toolNames: ["orders__listOrders"],
+      previewToolNames: ["orders__listOrders"],
+      matchesPreview: true,
+    });
+
+    const draftPublish = await admin.handle(
+      adminRequest(BUNDLES_PATH, "POST", {
+        body: {
+          id: "inactive",
+          autoActivate: false,
+          tools: [
+            { contract: "orders", tool: "listOrders", prefix: "inactive" },
+          ],
+        },
+      }),
+    );
+    expect(draftPublish.status).toBe(201);
+    const inactiveTest = await admin.handle(
+      adminRequest(`${BUNDLES_PATH}/inactive/mcp/test`, "POST"),
+    );
+    expect(inactiveTest.status).toBe(409);
+    expect(await inactiveTest.json()).toMatchObject({
+      error: { code: "ADMIN_BUNDLE_NOT_ACTIVE" },
+    });
+
     const html = await admin.handle(adminRequest("/"));
     expect(html.status).toBe(200);
     const htmlText = await html.text();
@@ -588,9 +887,12 @@ describe("admin bundle preview, proposals, snippets, and Studio workflow", () =>
 
     const appJs = await admin.handle(adminRequest("/ui/app.js"));
     const jsText = await appJs.text();
+    expect(() => new Function(jsText)).not.toThrow();
     expect(jsText).toContain("loadBundleSources");
     expect(jsText).toContain("/bundles/preview");
     expect(jsText).toContain("/snippets");
+    expect(jsText).toContain("/connect");
+    expect(jsText).toContain("/mcp/test");
     expect(jsText).toContain("/proposals/");
   });
 });
