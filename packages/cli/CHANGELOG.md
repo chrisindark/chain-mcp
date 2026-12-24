@@ -1,5 +1,34 @@
 # @chainmcp/cli
 
+## 0.14.0
+
+### Minor Changes
+
+- aa53c12: Complete source intake persistence and editable bundle revisions: unbound spec sources with destination policy and derived contract names, persisted source revision history with activate/rollback and draft tool visibility, Studio revision store wiring and restart restore for sources/bundles, full editable bundle definitions with stale source-pin detection, revision and candidate diffs, latest-pin refresh previews, and Studio controls to reopen saved bundles, diff changes, and publish next versions. Record PostgreSQL 17.12/Supabase persistence and the zipped-export / managed-hosting roadmap.
+- 0fb6e94: Add Studio bundle self-hosted zip export: a `bundleExporter` hook and authenticated export route, standalone archive generator with materialized OpenAPI sources, descriptors, manifest artifacts, Dockerfile, env placeholders and deployment README, connect-panel export/self-hosted snippets, and a Download self-hosted zip action.
+- aa53c12: Serve each active bundle as an authenticated, bundle-scoped MCP endpoint on the Studio server (`/mcp/{tenant}/{bundleId}`) via a dynamic scoped gateway runtime; add connect and tools/list self-test APIs, remote Streamable HTTP snippets with `CHAINMCP_TOKEN` guidance, and Studio Connect MCP / Test tools/list panel actions.
+- ab82647: Add bundle/revision telemetry attribution, additive storage migrations and filters, local Studio telemetry capture, bundle metrics/insights/compare APIs, and a Studio Insights panel with evidence-backed next-version suggestions applied through the existing composer/proposal flow.
+
+### Patch Changes
+
+- Updated dependencies [aa53c12]
+- Updated dependencies [0fb6e94]
+- Updated dependencies [aa53c12]
+- Updated dependencies [ab82647]
+  - @chainmcp/gateway@0.14.0
+  - @chainmcp/admin@0.14.0
+  - @chainmcp/core@0.14.0
+  - @chainmcp/storage@0.14.0
+  - @chainmcp/analytics@0.14.0
+  - @chainmcp/auth@0.14.0
+  - @chainmcp/compiler@0.14.0
+  - @chainmcp/config@0.14.0
+  - @chainmcp/declarative@0.14.0
+  - @chainmcp/executor@0.14.0
+  - @chainmcp/json-navigation@0.14.0
+  - @chainmcp/rate-limit@0.14.0
+  - @chainmcp/server@0.14.0
+
 ## 0.13.0
 
 ### Minor Changes
