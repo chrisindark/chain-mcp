@@ -74,6 +74,10 @@ import {
   type DeclarativeAdminBundleCompareResponse,
   type DeclarativeAdminBundleConnection,
   type DeclarativeAdminBundleDefinition,
+  type DeclarativeAdminBundleExportInput,
+  type DeclarativeAdminBundleExporter,
+  type DeclarativeAdminBundleExportResult,
+  type DeclarativeAdminBundleExportSource,
   type DeclarativeAdminBundleDefinitionTool,
   type DeclarativeAdminBundleDetail,
   type DeclarativeAdminBundleInsightsResponse,
@@ -420,6 +424,7 @@ export class DeclarativeAdmin {
   readonly #logger: DeclarativeAdminOptions["logger"];
   readonly #store: DescriptorRevisionStore;
   readonly #storageDriver: StorageDriver | undefined;
+  readonly #bundleExporter: DeclarativeAdminBundleExporter | undefined;
   readonly #configPath: string | undefined;
   readonly #configObject: unknown | undefined;
   readonly #serverName: string | undefined;
@@ -473,6 +478,7 @@ export class DeclarativeAdmin {
     this.#logger = options.logger;
     this.#store = options.repository ?? new InMemoryDescriptorRevisionStore();
     this.#storageDriver = options.storageDriver;
+    this.#bundleExporter = options.bundleExporter;
     this.#configPath = options.configPath;
     this.#configObject = options.configObject;
     this.#serverName = options.serverName;
@@ -1361,6 +1367,16 @@ export class DeclarativeAdmin {
     });
     const ready =
       bundle.status === "active" && bundle.activeRevisionId !== undefined;
+    const selfHostedUrl = "https://<your-domain>/mcp";
+    const selfHostedSnippets = await generateClientExportSnippets({
+      serverName: `bundle-${bundleId}`,
+      configPath: this.#configPath,
+      configObject: this.#configObject,
+      transport: "http",
+      remoteUrl: selfHostedUrl,
+      tokenEnv: true,
+    });
+    const exportPath = `/api/v1/tenants/${encodeURIComponent(tenantId)}/bundles/${encodeURIComponent(bundleId)}/export`;
     return {
       ok: true,
       tenantId,
@@ -1395,11 +1411,161 @@ export class DeclarativeAdmin {
         command: `npx chainmcp eject --bundle ${bundleId} --tenant ${tenantId} --output ./bundle-${bundleId}`,
         note: "Self-hosted export requires a gateway config with shared storage and revisionRegistry enabled; the Studio endpoint above is ready immediately.",
       },
+      export: {
+        path: exportPath,
+        downloadUrl: `${origin}${exportPath}`,
+        defaultTransport: "http",
+        availableTransports: ["http", "stdio"],
+        note: "Downloads a self-hosted MCP server archive for the selected revision. The archive excludes Studio admin surfaces and contains only environment-variable placeholders for credentials (CHAINMCP_TOKEN and any upstream auth you configure).",
+      },
+      selfHosted: {
+        baseUrlPlaceholder: selfHostedUrl,
+        envVar: "CHAINMCP_TOKEN",
+        note: "Replace the placeholder host with your deployed server origin, keep the /mcp path, and set CHAINMCP_TOKEN on both the server and client.",
+        snippets: selfHostedSnippets.snippets,
+      },
       ...(ready
         ? {}
         : {
             notice: `Bundle '${bundleId}' is '${bundle.status}'. Activate a revision before connecting.`,
           }),
+    };
+  }
+
+  async exportBundle(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      readonly revisionId?: string | undefined;
+      readonly transport?: "http" | "stdio" | undefined;
+      readonly origin?: string | undefined;
+    } = {},
+  ): Promise<
+    DeclarativeAdminBundleExportResult & {
+      readonly revisionId: string;
+      readonly toolCount: number;
+    }
+  > {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+    );
+    const exporter = this.#bundleExporter;
+    if (exporter === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_UNAVAILABLE",
+        501,
+        "Bundle export is not configured for this admin surface",
+      );
+    }
+    const revision = resolved.revision!;
+    const revisionId = resolved.revisionId as string;
+    const definition = readBundleDefinition(revision);
+    if (definition === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_FAILED",
+        409,
+        `Bundle '${bundleId}' revision '${revisionId}' has no persisted definition`,
+      );
+    }
+    const sourceKeys = new Map<
+      string,
+      { readonly contractName: string; readonly revisionId: string }
+    >();
+    for (const entry of definition.tools) {
+      sourceKeys.set(`${entry.contract}\u0000${entry.revisionId}`, {
+        contractName: entry.contract,
+        revisionId: entry.revisionId,
+      });
+    }
+    const sources: DeclarativeAdminBundleExportSource[] = [];
+    for (const entry of sourceKeys.values()) {
+      const source = await this.#sourceStore.getSource(
+        tenantId,
+        entry.contractName,
+      );
+      if (source === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' has no persisted source definition`,
+        );
+      }
+      const storedRevision = source.revisions.find(
+        (candidate) => candidate.revisionId === entry.revisionId,
+      );
+      if (storedRevision === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' is not persisted`,
+        );
+      }
+      const specContent = await this.#sourceStore.getRevisionContent(
+        tenantId,
+        entry.contractName,
+        entry.revisionId,
+      );
+      if (specContent === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' has no stored OpenAPI content`,
+        );
+      }
+      sources.push({
+        contractName: entry.contractName,
+        revisionId: entry.revisionId,
+        specContent,
+        strict: storedRevision.strict,
+        destinationPolicy: {
+          baseUrl: source.destinationPolicy.baseUrl,
+          allowedHosts: [...source.destinationPolicy.allowedHosts],
+          ...(source.destinationPolicy.allowInsecureHttp !== undefined
+            ? {
+                allowInsecureHttp: source.destinationPolicy.allowInsecureHttp,
+              }
+            : {}),
+        },
+      });
+    }
+    const input: DeclarativeAdminBundleExportInput = {
+      tenantId,
+      bundleId,
+      bundleRevisionId: revisionId,
+      contractName: resolved.bundle.contractName,
+      definition: toEditableBundleDefinition(definition),
+      destinationPolicy: {
+        baseUrl: revision.destinationPolicy.baseUrl,
+        allowedHosts: [...revision.destinationPolicy.allowedHosts],
+        ...(revision.destinationPolicy.allowInsecureHttp !== undefined
+          ? {
+              allowInsecureHttp: revision.destinationPolicy.allowInsecureHttp,
+            }
+          : {}),
+      },
+      requiredScopes: this.getBundleRequiredScopes(tenantId, bundleId),
+      toolNames: revision.tools.map((tool) => tool.name),
+      sources,
+      transport: options.transport ?? "http",
+      ...(options.origin !== undefined ? { origin: options.origin } : {}),
+    };
+    let result: DeclarativeAdminBundleExportResult;
+    try {
+      result = await exporter(input);
+    } catch (error) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_FAILED",
+        409,
+        `Bundle export failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return {
+      ...result,
+      contentType: result.contentType ?? "application/zip",
+      revisionId,
+      toolCount: revision.tools.length,
     };
   }
 
@@ -3829,6 +3995,41 @@ export class DeclarativeAdmin {
         origin: url.origin,
       });
       return jsonResponse(200, snippets);
+    }
+
+    if (rest.length === 2 && rest[1] === "export") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const transport =
+        url.searchParams.get("transport") === "stdio" ? "stdio" : "http";
+      const archive = await this.exportBundle(tenantId, bundleId, {
+        ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+        transport,
+        origin: url.origin,
+      });
+      await this.emitAudit({
+        type: "admin_bundle_export",
+        timestamp: this.#now(),
+        route,
+        tokenId: principal.tokenId,
+        tenantId,
+        contractName: bundleContractName(bundleId),
+        revisionId: archive.revisionId,
+        toolCount: archive.toolCount,
+        reason: `zip_${transport}`,
+      });
+      const safeFileName = archive.fileName.replace(/["\\\r\n]/g, "_");
+      const headers = new Headers({
+        "content-type": archive.contentType ?? "application/zip",
+        "content-disposition": `attachment; filename="${safeFileName}"`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-length": String(archive.bytes.byteLength),
+      });
+      return new Response(Buffer.from(archive.bytes), {
+        status: 200,
+        headers,
+      });
     }
 
     if (rest.length === 2 && rest[1] === "connect") {

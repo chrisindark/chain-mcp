@@ -101,7 +101,8 @@ export type DeclarativeAdminAuditEventType =
   | "admin_bundle_proposal_rejected"
   | "admin_spec_intake"
   | "admin_source_activate"
-  | "admin_source_rollback";
+  | "admin_source_rollback"
+  | "admin_bundle_export";
 
 /**
  * Structured admin audit record. It never contains bearer tokens, descriptor
@@ -176,6 +177,8 @@ export interface DeclarativeAdminOptions {
         enabled: boolean;
       }) => Promise<void>)
     | undefined;
+  /** Optional self-hosted archive generator for `GET .../bundles/{id}/export`. */
+  readonly bundleExporter?: DeclarativeAdminBundleExporter | undefined;
 }
 
 export type DeclarativeAdminErrorCode =
@@ -188,6 +191,8 @@ export type DeclarativeAdminErrorCode =
   | "ADMIN_CONTRACT_UNKNOWN"
   | "ADMIN_BUNDLE_UNKNOWN"
   | "ADMIN_BUNDLE_NOT_ACTIVE"
+  | "ADMIN_BUNDLE_EXPORT_FAILED"
+  | "ADMIN_BUNDLE_EXPORT_UNAVAILABLE"
   | "ADMIN_SPEC_INVALID"
   | "ADMIN_SPEC_FETCH_FAILED"
   | "ADMIN_TOOL_NOT_FOUND"
@@ -689,8 +694,66 @@ export interface DeclarativeAdminBundleConnection {
     readonly command: string;
     readonly note: string;
   };
+  readonly export: {
+    readonly path: string;
+    readonly downloadUrl: string;
+    readonly defaultTransport: "http";
+    readonly availableTransports: readonly ("http" | "stdio")[];
+    readonly note: string;
+  };
+  readonly selfHosted: {
+    readonly baseUrlPlaceholder: string;
+    readonly envVar: "CHAINMCP_TOKEN";
+    readonly note: string;
+    readonly snippets: {
+      readonly claudeDesktop: ClientSnippetDefinition;
+      readonly cursor: ClientSnippetDefinition;
+      readonly claudeCode: ClientSnippetDefinition;
+    };
+  };
   readonly notice?: string | undefined;
 }
+
+export interface DeclarativeAdminBundleExportSource {
+  readonly contractName: string;
+  readonly revisionId: string;
+  readonly specContent: string;
+  readonly strict: boolean;
+  readonly destinationPolicy: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+    readonly allowInsecureHttp?: boolean | undefined;
+  };
+}
+
+export interface DeclarativeAdminBundleExportInput {
+  readonly tenantId: string;
+  readonly bundleId: string;
+  readonly bundleRevisionId: string;
+  readonly contractName: string;
+  readonly definition: DeclarativeAdminBundleDefinition;
+  readonly destinationPolicy: {
+    readonly baseUrl: string;
+    readonly allowedHosts: readonly string[];
+    readonly allowInsecureHttp?: boolean | undefined;
+  };
+  readonly requiredScopes: readonly string[];
+  readonly toolNames: readonly string[];
+  readonly sources: readonly DeclarativeAdminBundleExportSource[];
+  readonly transport: "http" | "stdio";
+  readonly origin?: string | undefined;
+}
+
+export interface DeclarativeAdminBundleExportResult {
+  readonly fileName: string;
+  readonly bytes: Uint8Array;
+  readonly contentType?: string | undefined;
+  readonly files?: readonly string[] | undefined;
+}
+
+export type DeclarativeAdminBundleExporter = (
+  input: DeclarativeAdminBundleExportInput,
+) => Promise<DeclarativeAdminBundleExportResult>;
 
 export interface DeclarativeAdminMcpTestResult {
   readonly ok: true;

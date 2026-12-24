@@ -2304,6 +2304,33 @@ export const ADMIN_APP_JS = `(function () {
           renderBundleInsights(bundle, insightsRes.payload, compareRes.ok ? compareRes.payload : null);
           setBundleStatus("Insights loaded for " + bundle.id + " · " + insightsRes.payload.metrics.summary.totalRequests + " call(s) in window", "ok");
         });
+        addAction("Download self-hosted zip", async function () {
+          var url = tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/export?revision=" + encodeURIComponent(revisionSelect.value));
+          setBundleStatus("Building self-hosted archive for " + bundle.id + "...", "ok");
+          var res = await fetch(url, { headers: { authorization: authorization() } });
+          if (!res.ok) {
+            var message = "HTTP " + res.status;
+            try {
+              var payload = await res.json();
+              message = (payload && payload.error && payload.error.message) || message;
+            } catch (e) {}
+            setBundleStatus("Export failed: " + message, "error");
+            return;
+          }
+          var blob = await res.blob();
+          var disposition = res.headers.get("content-disposition") || "";
+          var match = /filename="([^"]+)"/.exec(disposition);
+          var fileName = match && match[1] ? match[1] : "chainmcp-bundle-" + bundle.id + ".zip";
+          var link = document.createElement("a");
+          var objectUrl = URL.createObjectURL(blob);
+          link.href = objectUrl;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 1000);
+          setBundleStatus("Downloaded self-hosted archive " + fileName + " · set CHAINMCP_TOKEN on your host", "ok");
+        });
         addAction("Connect MCP", async function () {
           var res = await request("GET", tenantScopedPath("/bundles/" + encodeURIComponent(bundle.id) + "/connect"));
           show("Bundle MCP connection", res);

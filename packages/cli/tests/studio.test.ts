@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { parseConfig, resolveConfigSecrets } from "@chainmcp/config";
 import { parse as parseYaml } from "yaml";
 
 import { runCli } from "../src/cli.js";
@@ -15,6 +17,7 @@ import {
   syncConfigToolCuration,
   type StudioCommandResult,
 } from "../src/commands/studio.js";
+import { readZipEntries } from "./support/zip.js";
 
 const activeStudios: StudioCommandResult[] = [];
 const tempDirs: string[] = [];
@@ -553,6 +556,300 @@ storage:
     } finally {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
+  });
+
+  it("downloads a self-hosted zip archive with materialized sources and no Studio/admin secrets", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "chainmcp-studio-export-"));
+    tempDirs.push(dir);
+    const dbPath = join(dir, "export.sqlite");
+    const configPath = join(dir, "gateway.config.yaml");
+    await writeFile(
+      configPath,
+      `
+version: 1
+name: studio-export-test
+storage:
+  enabled: true
+  driver: sqlite
+  path: ${dbPath}
+`,
+      "utf8",
+    );
+    const studio = await studioCommand({
+      config: configPath,
+      port: 0,
+      host: "127.0.0.1",
+    });
+    activeStudios.push(studio);
+    expect(studio.ok).toBe(true);
+    const headers = {
+      authorization: `Bearer ${studio.token}`,
+      "content-type": "application/json",
+    };
+    const specText = JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Users API", version: "1.0.0" },
+      paths: {
+        "/users": {
+          get: {
+            operationId: "listUsers",
+            summary: "List users",
+            responses: { "200": { description: "Users" } },
+          },
+        },
+        "/users/{userId}": {
+          get: {
+            operationId: "getUser",
+            summary: "Get one user",
+            parameters: [
+              {
+                name: "userId",
+                in: "path",
+                required: true,
+                schema: { type: "string" },
+              },
+            ],
+            responses: { "200": { description: "User" } },
+          },
+        },
+      },
+    });
+    const intake = await fetch(`${studio.url}/api/v1/tenants/default/specs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        contract: "users",
+        content: specText,
+        baseUrl: "https://api.example.com",
+        activate: true,
+      }),
+    });
+    expect(intake.status).toBe(201);
+    const intakeBody = (await intake.json()) as { revisionId: string };
+
+    const publish = await fetch(
+      `${studio.url}/api/v1/tenants/default/bundles`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: "core",
+          tools: [
+            {
+              contract: "users",
+              tool: "listUsers",
+              revisionId: intakeBody.revisionId,
+              prefix: "users",
+              projection: { include: ["id", "name"] },
+              cache: { ttlSeconds: 30 },
+            },
+            {
+              contract: "users",
+              tool: "getUser",
+              revisionId: intakeBody.revisionId,
+              prefix: "users",
+              name: "getOneUser",
+            },
+          ],
+        }),
+      },
+    );
+    expect(publish.status).toBe(201);
+    const publishBody = (await publish.json()) as {
+      activeRevisionId: string;
+    };
+
+    const connectRes = await fetch(
+      `${studio.url}/api/v1/tenants/default/bundles/core/connect`,
+      { headers: { authorization: `Bearer ${studio.token}` } },
+    );
+    expect(connectRes.status).toBe(200);
+    const connection = (await connectRes.json()) as {
+      export: { path: string; downloadUrl: string; defaultTransport: string };
+      selfHosted: {
+        baseUrlPlaceholder: string;
+        envVar: string;
+        snippets: {
+          cursor: { json: { mcpServers: Record<string, { url: string }> } };
+        };
+      };
+    };
+    expect(connection.export).toMatchObject({
+      path: "/api/v1/tenants/default/bundles/core/export",
+      downloadUrl: `${studio.url}/api/v1/tenants/default/bundles/core/export`,
+      defaultTransport: "http",
+    });
+    expect(connection.selfHosted).toMatchObject({
+      baseUrlPlaceholder: "https://<your-domain>/mcp",
+      envVar: "CHAINMCP_TOKEN",
+    });
+    expect(
+      connection.selfHosted.snippets.cursor.json.mcpServers["bundle-core"]?.url,
+    ).toBe("https://<your-domain>/mcp");
+
+    const exportRes = await fetch(
+      `${connection.export.downloadUrl}?revision=${encodeURIComponent(publishBody.activeRevisionId)}&transport=http`,
+      { headers: { authorization: `Bearer ${studio.token}` } },
+    );
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.headers.get("content-type")).toContain("application/zip");
+    expect(exportRes.headers.get("content-disposition")).toContain(
+      'filename="chainmcp-default-core-server-',
+    );
+    const archiveBytes = new Uint8Array(await exportRes.arrayBuffer());
+    expect(archiveBytes[0]).toBe(0x50);
+    expect(archiveBytes[1]).toBe(0x4b);
+
+    const entries = readZipEntries(archiveBytes);
+    const root = "chainmcp-default-core-server/";
+    const keys = [...entries.keys()];
+    expect(keys.every((key) => key.startsWith(root))).toBe(true);
+    const textFile = (path: string): string => {
+      const value = entries.get(`${root}${path}`);
+      expect(value, `missing archive entry ${path}`).toBeDefined();
+      return value!.toString("utf8");
+    };
+    for (const required of [
+      "package.json",
+      "chainmcp.config.yaml",
+      "chainmcp.manifest.json",
+      "descriptors.json",
+      "compiled-tools.json",
+      "dist/compiled-tools.json",
+      "src/server.ts",
+      "src/tools.ts",
+      "Dockerfile",
+      ".dockerignore",
+      ".gitignore",
+      ".env.example",
+      "README.md",
+      "bundle.metadata.json",
+    ]) {
+      expect(textFile(required).length).toBeGreaterThan(0);
+    }
+
+    const packageJson = JSON.parse(textFile("package.json")) as {
+      name: string;
+      dependencies: Record<string, string>;
+    };
+    expect(packageJson.name).toBe("chainmcp-default-core-server");
+    expect(packageJson.dependencies["@chainmcp/server"]).toBeDefined();
+    expect(packageJson.dependencies["@chainmcp/admin"]).toBeUndefined();
+    expect(packageJson.dependencies["@chainmcp/gateway"]).toBeUndefined();
+
+    const descriptorsRaw = textFile("descriptors.json");
+    const descriptors = JSON.parse(descriptorsRaw) as Array<{
+      name: string;
+      description: string;
+      policy?: {
+        outputFields?: unknown;
+        cacheTtlSeconds?: number;
+      };
+    }>;
+    expect(descriptors.map((tool) => tool.name)).toEqual([
+      "users__listUsers",
+      "users__getOneUser",
+    ]);
+    expect(descriptors[0]).toMatchObject({
+      description: "List users",
+      policy: {
+        outputFields: { include: ["id", "name"] },
+        cacheTtlSeconds: 30,
+      },
+    });
+    expect(descriptors[1]?.description).toBe("Get one user");
+
+    const manifest = JSON.parse(textFile("chainmcp.manifest.json")) as {
+      toolCount: number;
+      contractRevision: string;
+      sourceHash: string;
+      tools: Array<{ name: string }>;
+    };
+    expect(manifest.toolCount).toBe(2);
+    expect(manifest.contractRevision).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(manifest.sourceHash).toBe(
+      `sha256:${createHash("sha256").update(descriptorsRaw).digest("hex")}`,
+    );
+    expect(manifest.tools.map((tool) => tool.name)).toEqual([
+      "users__getOneUser",
+      "users__listUsers",
+    ]);
+
+    const configRaw = textFile("chainmcp.config.yaml");
+    expect(configRaw).toContain("CHAINMCP_TOKEN");
+    expect(configRaw).toContain("requireInboundAuth: true");
+    expect(configRaw).toContain("transport: http");
+    expect(configRaw).toContain("host: 0.0.0.0");
+    expect(configRaw).toContain("api.example.com");
+    expect(configRaw).not.toContain(studio.token);
+    const resolvedConfig = resolveConfigSecrets(parseYaml(configRaw), {
+      env: { CHAINMCP_TOKEN: "self-hosted-test-token" },
+    }).config;
+    const parsedConfig = parseConfig(resolvedConfig);
+    expect(parsedConfig.server.transport).toBe("http");
+    expect(parsedConfig.security.requireInboundAuth).toBe(true);
+    expect(parsedConfig.auth.inbound.requireInboundAuth).toBe(true);
+    expect(
+      parsedConfig.auth.inbound.tokens?.["self-hosted-test-token"],
+    ).toEqual({
+      tenantId: "default",
+      principalId: "self-hosted-client",
+      scopes: [],
+    });
+    expect(parsedConfig.security.allowedUpstreamHosts).toContain(
+      "api.example.com",
+    );
+
+    expect(textFile(".env.example")).toContain("CHAINMCP_TOKEN=");
+    const readme = textFile("README.md");
+    expect(readme).toContain("CHAINMCP_TOKEN");
+    expect(readme).toContain("https://<your-domain>/mcp");
+    expect(readme).toContain("auth.upstream.providers");
+    expect(readme).toContain("no Studio admin endpoints");
+
+    const metadata = JSON.parse(textFile("bundle.metadata.json")) as {
+      bundleId: string;
+      tenantId: string;
+      bundleRevisionId: string;
+      toolCount: number;
+      transport: string;
+    };
+    expect(metadata).toMatchObject({
+      bundleId: "core",
+      tenantId: "default",
+      bundleRevisionId: publishBody.activeRevisionId,
+      toolCount: 2,
+      transport: "http",
+    });
+
+    const sourceEntries = keys.filter((key) => key.includes("/spec/sources/"));
+    expect(sourceEntries).toHaveLength(1);
+    expect(entries.get(sourceEntries[0]!)?.toString("utf8")).toBe(specText);
+
+    for (const [path, content] of entries) {
+      if (path.endsWith(".zip")) continue;
+      const value = content.toString("utf8");
+      expect(value, `archive ${path} leaked Studio token`).not.toContain(
+        studio.token,
+      );
+      expect(value, `archive ${path} included admin API path`).not.toContain(
+        "/api/v1/tenants",
+      );
+    }
+
+    const stdioExport = await fetch(
+      `${connection.export.downloadUrl}?transport=stdio`,
+      { headers: { authorization: `Bearer ${studio.token}` } },
+    );
+    expect(stdioExport.status).toBe(200);
+    const stdioEntries = readZipEntries(
+      new Uint8Array(await stdioExport.arrayBuffer()),
+    );
+    const stdioConfig = stdioEntries
+      .get(`${root}chainmcp.config.yaml`)
+      ?.toString("utf8");
+    expect(stdioConfig).toContain("transport: stdio");
+    expect(stdioConfig).not.toContain("requireInboundAuth: true");
   });
 
   it("persists uploaded sources and bundles across Studio restarts with SQLite", async () => {

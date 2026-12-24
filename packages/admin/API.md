@@ -114,7 +114,7 @@ are fixed per code and never include store paths or record contents.
 | GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions`             | Revision history                                                                                                |
 | GET    | `/api/v1/tenants/{tenant}/contracts/{contract}/revisions/{revision}`  | One revision                                                                                                    |
 | POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/validate`              | Validate descriptors                                                                                            |
-| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`               | Validate and lower statically                                                                                   |     | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
+| POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/preview`               | Validate and lower statically                                                                                   |         | POST | `/api/v1/tenants/{tenant}/contracts/{contract}/publish` | Publish and activate a new revision |
 | POST   | `/api/v1/tenants/{tenant}/contracts/{contract}/rollback`              | Republish a stored superseded revision                                                                          |
 | GET    | `/api/v1/tenants/{tenant}/bundles`                                    | List curated bundles for the tenant                                                                             |
 | POST   | `/api/v1/tenants/{tenant}/bundles`                                    | Publish a curated bundle                                                                                        |
@@ -124,7 +124,8 @@ are fixed per code and never include store paths or record contents.
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/disable`                       | Disable the bundle (`TOOL_NOT_FOUND` on direct calls)                                                           |
 | POST   | `/api/v1/tenants/{tenant}/bundles/preview`                            | Preview exact tools/list declarations and token cost                                                            |
 | GET    | `/api/v1/tenants/{tenant}/bundles/{id}/snippets`                      | Bundle-scoped client snippets (server name `bundle-<id>`; `transport=http` default, `sse` or `stdio` supported) |
-| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/connect`                       | Bundle MCP URL, auth instructions, snippets, export hint                                                        |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/connect`                       | Bundle MCP URL, auth instructions, snippets, export details and self-hosted snippets                            |
+| GET    | `/api/v1/tenants/{tenant}/bundles/{id}/export`                        | Download self-hosted server zip (`revision`, `transport=http                                                    | stdio`) |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/mcp/test`                      | Exercise bundle `tools/list` through the scoped runtime                                                         |
 | GET    | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                     | List pending HITL bundle proposals                                                                              |
 | POST   | `/api/v1/tenants/{tenant}/bundles/{id}/proposals`                     | Create a pending bundle proposal (diff + savings in response)                                                   |
@@ -221,6 +222,31 @@ plus an `eject --bundle` command hint. `POST .../bundles/{id}/mcp/test` calls
 `tools/list` through the scoped runtime and returns `toolNames`,
 `previewToolNames`, and `matchesPreview`, so the Studio panel can verify the
 live surface matches the published preview.
+
+### Self-hosted bundle export
+
+When `bundleExporter` is supplied to `DeclarativeAdmin`,
+`GET .../bundles/{id}/export?revision=<rev>&transport=http|stdio` resolves the
+selected revision (default active/latest), loads every referenced source
+revision's persisted OpenAPI content from the admin source store, and invokes
+the exporter with the editable bundle definition, destination policy, required
+scopes, tool names, and source contents. The route returns
+`application/zip` with `Content-Disposition: attachment`, never reads or embeds
+Studio tokens/credentials, and audits `admin_bundle_export`. Missing source
+persistence fails closed with `ADMIN_BUNDLE_EXPORT_FAILED`; no exporter is
+`501 ADMIN_BUNDLE_EXPORT_UNAVAILABLE`; unknown bundles/revisions are `404`.
+`GET .../connect` now includes `export.downloadUrl` and `selfHosted` snippets
+(with a `https://<your-domain>/mcp` placeholder and `CHAINMCP_TOKEN`
+instructions) so clients can target the customer-hosted deployment.
+
+Studio wires `createBundleZipArchive` (CLI) as the exporter. The archive
+contains the standalone runtime, `descriptors.json`, manifest/compiled-tool
+artifacts, `chainmcp.config.yaml` (HTTP inbound auth via the `${CHAINMCP_TOKEN}`
+env key reference and allowlisted upstream hosts), materialized
+`spec/sources/` OpenAPI files, `bundle.metadata.json`, Dockerfile, `.env.example`,
+and README/client snippets. HTTP exports bind `0.0.0.0:3333/mcp` by default
+with required bearer auth; `transport=stdio` exports omit HTTP inbound auth and
+run over stdio.
 
 `POST .../bundles/{id}/refresh-pins` resolves each existing definition tool to
 its source contract's active revision (or latest when none is active), verifies

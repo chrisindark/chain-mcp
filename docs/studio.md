@@ -154,10 +154,27 @@ candidate into the existing composer/proposal flow and never auto-publishes.
 
 The endpoint is bound to the same Host/Origin/auth protections as the console:
 it rejects missing or invalid bearer tokens with `401`, and it is intended for
-local Studio use. The zip-export / managed-hosting roadmap is tracked as P1-13
-and P1-14; the connect panel's export command uses the standalone
-`chainmcp eject --bundle` path, which requires a gateway config with shared
-storage and `revisionRegistry.enabled: true`.
+local Studio use.
+
+### Self-hosted zip export
+
+Each selected bundle revision can be downloaded as a self-hosted MCP server
+archive (`GET /api/v1/tenants/{tenant}/bundles/{id}/export?revision=<rev>&transport=http|stdio`,
+default `http`). The archive contains `package.json`, the standalone
+`src/server.ts`/`src/tools.ts` runtime, `descriptors.json` with the curated
+bundle tools and overrides, the pinned `chainmcp.manifest.json` and
+`compiled-tools.json` integrity artifacts, `bundle.metadata.json`, an
+admin-free `chainmcp.config.yaml`, materialized OpenAPI sources under
+`spec/sources/`, `Dockerfile`, `.env.example`, and a README with deployment and
+client snippets. It excludes Studio admin surfaces and contains no credentials:
+HTTP exports require inbound bearer auth using the `${CHAINMCP_TOKEN}` env
+reference (the token is never embedded), and upstream credentials must be added
+on the host via `auth.upstream` env references. The connect response includes
+`export.downloadUrl` plus `selfHosted` snippets using the
+`https://<your-domain>/mcp` placeholder, and the Studio panel offers a
+**Download self-hosted zip** action. The CLI `chainmcp eject --bundle` path
+remains for config-backed gateway deployments; managed hosting is tracked as
+P1-14.
 
 ## Panels
 
@@ -194,8 +211,9 @@ storage and `revisionRegistry.enabled: true`.
   proposal, reopen a saved bundle as a new version, review revision diffs, and
   refresh stale source pins to the latest active source revision. Each saved
   bundle also exposes **Connect MCP** (endpoint URL, bearer auth instructions,
-  client snippets, and self-host export hint) and **Test tools/list** against
-  the live scoped runtime.
+  client snippets, and self-host export details), **Download self-hosted zip**
+  (standalone server archive with materialized sources and no admin surface),
+  and **Test tools/list** against the live scoped runtime.
 
 ## Admin API
 

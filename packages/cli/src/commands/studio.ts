@@ -12,6 +12,7 @@ import {
   type DeclarativeAdminContractBinding,
 } from "@chainmcp/admin";
 import { TelemetryRecordingSink } from "@chainmcp/analytics";
+import { createFieldProjector } from "@chainmcp/core";
 import {
   createStorageDriverFromConfig,
   loadTokenizerFromConfig,
@@ -23,6 +24,7 @@ import {
 import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
 import { MemoryStorageDriver, type StorageDriver } from "@chainmcp/storage";
 
+import { createBundleZipArchive } from "../bundle-archive.js";
 import { findConfigPath, loadServerConfigFile } from "../config-loader.js";
 
 async function fileExists(path: string): Promise<boolean> {
@@ -269,6 +271,7 @@ export async function studioCommand(
     revisionIds: "content",
     revisionStore,
     metrics,
+    projector: createFieldProjector(),
     ...(tokenizer !== undefined ? { tokenizer } : {}),
   });
   const admin = new DeclarativeAdmin({
@@ -283,6 +286,7 @@ export async function studioCommand(
     contracts: bindings,
     repository,
     storageDriver,
+    bundleExporter: async (input) => createBundleZipArchive(input),
     ...(configPath !== undefined ? { configPath } : {}),
     ...(parsedConfig !== undefined ? { configObject: parsedConfig } : {}),
     ...(configPath !== undefined

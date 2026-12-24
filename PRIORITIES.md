@@ -748,12 +748,18 @@ creates the next revision while older revisions remain rollback-able.
 
 ### P1-13 — Packaged, self-hosted MCP server export (zip)
 
-**Status: planned.** First hosting stage: generate a downloadable archive for a
-tenant/bundle containing the MCP server runtime, materialized OpenAPI sources,
-bundled definitions, and a launcher/config so the customer can host it on their
-own infrastructure. Must exclude Studio admin surfaces and never embed
-credentials; hand out environment variable references and client snippets
-pointing at their deployment.
+**Status: done (2026-12-23).** Added `bundleExporter` support and
+`GET .../bundles/{id}/export?revision=&transport=http|stdio`; Studio wires the
+CLI `createBundleZipArchive` generator. Archives contain the standalone MCP
+server runtime, curated `descriptors.json`, integrity artifacts,
+`bundle.metadata.json`, materialized `spec/sources/` OpenAPI files, Dockerfile,
+`.env.example`, and a README with deployment/client snippets; Studio admin
+surfaces and Studio tokens are excluded, HTTP config requires bearer auth
+through the `${CHAINMCP_TOKEN}` env reference, and upstream credentials stay on
+the host via env references. Connect responses add export download details and
+self-hosted snippets, and the bundle panel adds **Download self-hosted zip**.
+Tests: `packages/cli/tests/studio.test.ts`, `packages/cli/tests/zip.test.ts`,
+`packages/admin/tests/bundle-export.test.ts`.
 
 ### P1-14 — Managed hosting, domains, and billing
 
