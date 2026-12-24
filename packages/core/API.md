@@ -62,10 +62,17 @@ export interface ResultProjector {
   project(request: ResultProjectionRequest): unknown;
 }
 
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+}
+
 export interface ToolDefinition<TInput = unknown, TOutput = unknown> {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  annotations?: ToolAnnotations;
   operation: OperationPolicy;
   contractRevision?: string;
   cache?: ToolCachePolicy;
@@ -207,6 +214,7 @@ export interface ToolRuntime {
     name: string;
     description: string;
     inputSchema: JsonSchema;
+    annotations?: ToolAnnotations;
   }>;
 
   callTool(

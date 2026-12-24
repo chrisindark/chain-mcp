@@ -14,6 +14,7 @@ import {
   type Tokenizer,
   type ToolContext,
   type ToolDefinition,
+  type ToolRuntime,
 } from "@chainmcp/core";
 import type { StorageDriver, TelemetryEvent } from "@chainmcp/storage";
 import {
@@ -35,12 +36,17 @@ import {
 import {
   BUNDLE_CONTRACT_PREFIX,
   bundleContractName,
+  bundleDefinitionToolReferences,
+  DEFAULT_BUNDLE_MAX_TOOLS,
   isBundleContractName,
   readBundleDefinition,
   resolveBundleSelection,
+  type BundleDefinition,
   type BundleToolReference,
   type ContractDestinationPolicy,
+  type ContractLimits,
   type ContractRevision,
+  type ContractRevisionStatus,
   type DynamicGateway,
   type ResolvedBundleSelection,
   GatewayError,
@@ -65,17 +71,34 @@ import {
   MAX_DECLARATIVE_ADMIN_REQUEST_BYTES,
   type DeclarativeAdminAuditEvent,
   type DeclarativeAdminAuditEventType,
+  type DeclarativeAdminBundleCompareResponse,
+  type DeclarativeAdminBundleConnection,
+  type DeclarativeAdminBundleDefinition,
+  type DeclarativeAdminBundleExportInput,
+  type DeclarativeAdminBundleExporter,
+  type DeclarativeAdminBundleExportResult,
+  type DeclarativeAdminBundleExportSource,
+  type DeclarativeAdminBundleDefinitionTool,
   type DeclarativeAdminBundleDetail,
+  type DeclarativeAdminBundleInsightsResponse,
+  type DeclarativeAdminBundleMetricsResponse,
   type DeclarativeAdminBundlePreview,
   type DeclarativeAdminBundleProposalSummary,
   type DeclarativeAdminBundleRevisionSummary,
   type DeclarativeAdminBundleStatus,
+  type DeclarativeAdminBundleSuggestion,
   type DeclarativeAdminBundleSummary,
+  type DeclarativeAdminBundleToolComparison,
+  type DeclarativeAdminMcpTestResult,
   type DeclarativeAdminContractBinding,
   type DeclarativeAdminOptions,
   type DeclarativeAdminPublishedRevision,
   type DeclarativeAdminRestoreResult,
+  type DeclarativeAdminSourceDetail,
+  type DeclarativeAdminSourceRevisionSummary,
+  type DeclarativeAdminSourceSummary,
   type DeclarativeAdminSpecIntakeResult,
+  type DeclarativeAdminSpecSourceKind,
   type DeclarativeAdminSpecToolSummary,
   type DeclarativeAdminStoredRevisionSummary,
   type DeclarativeAdminToolSummary,
@@ -87,6 +110,12 @@ import {
   type TelemetryMetricsSummary,
   type TelemetryToolMetrics,
 } from "./types.js";
+import {
+  KvSpecSourceStore,
+  type SpecSourceStore,
+  type StoredSpecSourceMeta,
+  type StoredSpecSourceRevision,
+} from "./source-store.js";
 import {
   computeBundleProposalDiffAndSavings,
   computeProposalDiffAndSavings,
@@ -102,6 +131,39 @@ import { createMetaMcpTools, type MetaMcpToolsOptions } from "./agent-tools.js";
 const CONTRACT_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_BODY_LIMIT = 10 * 1_048_576;
 const MIN_BODY_LIMIT = 1_024;
+
+function bundleMcpPath(tenantId: string, bundleId: string): string {
+  return `/mcp/${encodeURIComponent(tenantId)}/${encodeURIComponent(bundleId)}`;
+}
+
+function readTelemetryScopeQuery(url: URL): {
+  readonly contractName?: string;
+  readonly contractRevision?: string;
+  readonly bundleId?: string;
+} {
+  const rawContract = url.searchParams.get("contract")?.trim();
+  const rawRevision = url.searchParams.get("revision")?.trim();
+  const rawBundle = url.searchParams.get("bundle")?.trim();
+  const contractName =
+    rawContract && rawContract.length > 0 ? rawContract : undefined;
+  const contractRevision =
+    rawRevision && rawRevision.length > 0 ? rawRevision : undefined;
+  const bundleId =
+    rawBundle && rawBundle.length > 0
+      ? rawBundle
+      : contractName?.startsWith("bundle:")
+        ? contractName.slice("bundle:".length)
+        : undefined;
+  const resolvedContract =
+    contractName ?? (bundleId !== undefined ? `bundle:${bundleId}` : undefined);
+  return {
+    ...(resolvedContract !== undefined
+      ? { contractName: resolvedContract }
+      : {}),
+    ...(contractRevision !== undefined ? { contractRevision } : {}),
+    ...(bundleId !== undefined ? { bundleId } : {}),
+  };
+}
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "cache-control": "no-store",
@@ -150,6 +212,13 @@ function formatTelemetryEvent(event: TelemetryEvent): TelemetryEventResponse {
     timestamp: event.timestamp,
     ...(event.tenantId !== undefined ? { tenantId: event.tenantId } : {}),
     ...(event.toolName !== undefined ? { toolName: event.toolName } : {}),
+    ...(event.contractName !== undefined
+      ? { contractName: event.contractName }
+      : {}),
+    ...(event.contractRevision !== undefined
+      ? { contractRevision: event.contractRevision }
+      : {}),
+    ...(event.bundleId !== undefined ? { bundleId: event.bundleId } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     ...(event.isError !== undefined ? { isError: event.isError } : {}),
     ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
@@ -347,13 +416,15 @@ function createDefaultTokenizer(): Tokenizer {
 export class DeclarativeAdmin {
   readonly #gateway: DynamicGateway;
   readonly #tokens: DeclarativeAdminOptions["tokens"];
-  readonly #bindings: ReadonlyMap<string, DeclarativeAdminContractBinding>;
+  readonly #bindings: Map<string, DeclarativeAdminContractBinding>;
+  readonly #sourceStore: SpecSourceStore;
   readonly #maxRequestBytes: number;
   readonly #now: () => number;
   readonly #auditSink: DeclarativeAdminOptions["auditSink"];
   readonly #logger: DeclarativeAdminOptions["logger"];
   readonly #store: DescriptorRevisionStore;
   readonly #storageDriver: StorageDriver | undefined;
+  readonly #bundleExporter: DeclarativeAdminBundleExporter | undefined;
   readonly #configPath: string | undefined;
   readonly #configObject: unknown | undefined;
   readonly #serverName: string | undefined;
@@ -399,13 +470,15 @@ export class DeclarativeAdmin {
 
     this.#gateway = options.gateway;
     this.#tokens = Object.freeze([...tokens]);
-    this.#bindings = buildBindingIndex(options.contracts ?? []);
+    this.#bindings = new Map(buildBindingIndex(options.contracts ?? []));
+    this.#sourceStore = new KvSpecSourceStore(options.storageDriver);
     this.#maxRequestBytes = maxRequestBytes;
     this.#now = options.now ?? Date.now;
     this.#auditSink = options.auditSink;
     this.#logger = options.logger;
     this.#store = options.repository ?? new InMemoryDescriptorRevisionStore();
     this.#storageDriver = options.storageDriver;
+    this.#bundleExporter = options.bundleExporter;
     this.#configPath = options.configPath;
     this.#configObject = options.configObject;
     this.#serverName = options.serverName;
@@ -974,6 +1047,8 @@ export class DeclarativeAdmin {
           ? { activeRevisionId: bundle.activeRevisionId }
           : {}),
         latestRevisionId: bundle.latestRevisionId,
+        maxTools: bundle.maxTools,
+        definition: bundle.definition,
         toolCount: bundle.toolCount,
         tools: bundle.tools,
         destination: bundle.destination,
@@ -1095,24 +1170,1008 @@ export class DeclarativeAdmin {
     return bundle;
   }
 
+  async hasPersistedSpecSource(
+    tenantId: string,
+    contractName: string,
+  ): Promise<boolean> {
+    return (
+      (await this.#sourceStore.getSource(tenantId, contractName)) !== undefined
+    );
+  }
+
+  /**
+   * Imports a configured OpenAPI source into the source store and gateway.
+   * Used by Studio startup to materialize configured contracts before restore.
+   */
+  async importSpecSource(input: {
+    readonly tenantId: string;
+    readonly contractName: string;
+    readonly content: string;
+    readonly destinationPolicy: ContractDestinationPolicy;
+    readonly limits?: ContractLimits | undefined;
+    readonly strict?: boolean | undefined;
+    readonly activate?: boolean | undefined;
+    readonly sourceKind?: DeclarativeAdminSpecSourceKind | undefined;
+    readonly specUrl?: string | undefined;
+  }): Promise<{
+    readonly tenantId: string;
+    readonly contractName: string;
+    readonly revisionId: string;
+    readonly status: "draft" | "active";
+  }> {
+    if (!CONTRACT_NAME.test(input.contractName)) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        `Source contract name '${input.contractName}' is invalid`,
+      );
+    }
+    const strict = input.strict ?? true;
+    const compiled = compileOpenApi(input.content, { strict });
+    if (!compiled.ok || compiled.tools.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_SPEC_INVALID",
+        422,
+        compiled.ok
+          ? "OpenAPI specification does not define any usable operations"
+          : "OpenAPI specification failed compilation",
+        [],
+        [],
+        { diagnostics: compiled.diagnostics },
+      );
+    }
+    const tools: DeclarativeAdminSpecToolSummary[] = compiled.tools.map(
+      (tool) => ({
+        name: tool.name,
+        description: tool.description,
+        method: tool.method,
+        path: tool.path,
+        readOnly: tool.readOnly,
+        deprecated: tool.deprecated,
+        requiredScopes: [
+          ...new Set(
+            tool.security.flatMap((requirement) =>
+              Object.values(requirement).flat(),
+            ),
+          ),
+        ],
+      }),
+    );
+    const key = bindingKey(input.tenantId, input.contractName);
+    let binding = this.#bindings.get(key);
+    if (binding === undefined) {
+      binding = {
+        tenantId: input.tenantId,
+        contractName: input.contractName,
+        destinationPolicy: input.destinationPolicy,
+        ...(input.limits !== undefined ? { limits: input.limits } : {}),
+      };
+    }
+    let revision: ContractRevision;
+    try {
+      revision = await this.#gateway.publishContract({
+        tenantId: input.tenantId,
+        contractName: input.contractName,
+        source: input.content,
+        strict,
+        destinationPolicy: binding.destinationPolicy,
+        ...(binding.limits === undefined ? {} : { limits: binding.limits }),
+        ...(binding.credentialProvider === undefined
+          ? {}
+          : {
+              authConfig: {
+                credentialProvider: binding.credentialProvider,
+              },
+            }),
+        metadata: {
+          source: "spec_intake",
+          specKind: input.sourceKind ?? "content",
+          ...(input.specUrl === undefined ? {} : { specUrl: input.specUrl }),
+          strict,
+          specSourceHash: compiled.sourceHash,
+          specContractRevision: compiled.contractRevision,
+          toolSummaries: tools,
+          diagnostics: compiled.diagnostics,
+        },
+        autoActivate: input.activate === true,
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    this.#bindings.set(key, binding);
+    await this.#sourceStore.upsertRevision({
+      tenantId: input.tenantId,
+      contractName: input.contractName,
+      destinationPolicy: binding.destinationPolicy,
+      ...(binding.limits === undefined ? {} : { limits: binding.limits }),
+      revision: {
+        revisionId: revision.revisionId,
+        createdAt: revision.createdAt,
+        sourceKind: input.sourceKind ?? "content",
+        ...(input.specUrl === undefined ? {} : { specUrl: input.specUrl }),
+        strict,
+        sourceHash: compiled.sourceHash,
+        contractRevision: compiled.contractRevision,
+        toolCount: tools.length,
+        tools,
+        diagnostics: compiled.diagnostics,
+      },
+      content: input.content,
+      ...(revision.status === "active"
+        ? { activeRevisionId: revision.revisionId }
+        : {}),
+    });
+    return {
+      tenantId: input.tenantId,
+      contractName: input.contractName,
+      revisionId: revision.revisionId,
+      status: revision.status === "active" ? "active" : "draft",
+    };
+  }
+
   /** Snippets scoped to a bundle surface (server name and bundle metadata). */
   async getBundleSnippets(
     tenantId: string,
     bundleId: string,
     options: {
-      transport?: "stdio" | "sse" | undefined;
+      transport?: "stdio" | "sse" | "http" | undefined;
       sseUrl?: string | undefined;
+      remoteUrl?: string | undefined;
+      origin?: string | undefined;
     } = {},
   ): Promise<ClientSnippetsResponse & { readonly bundleId: string }> {
     this.requireBundle(tenantId, bundleId);
+    const origin = (options.origin ?? "http://127.0.0.1:3341").replace(
+      /\/+$/,
+      "",
+    );
+    const bundleUrl = `${origin}${bundleMcpPath(tenantId, bundleId)}`;
+    const transport = options.transport ?? "http";
     const snippets = await generateClientExportSnippets({
       serverName: `bundle-${bundleId}`,
       configPath: this.#configPath,
       configObject: this.#configObject,
-      transport: options.transport,
-      sseUrl: options.sseUrl,
+      transport,
+      tokenEnv: true,
+      ...(transport === "sse"
+        ? { sseUrl: options.sseUrl ?? bundleUrl }
+        : { remoteUrl: options.remoteUrl ?? bundleUrl }),
     });
     return { ...snippets, bundleId };
+  }
+
+  /** Connection details, client snippets, and export hint for a bundle MCP surface. */
+  async getBundleConnection(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      readonly origin?: string | undefined;
+      readonly transport?: "http" | "sse" | undefined;
+      readonly sseUrl?: string | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleConnection> {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const origin = (options.origin ?? "http://127.0.0.1:3341").replace(
+      /\/+$/,
+      "",
+    );
+    const path = bundleMcpPath(tenantId, bundleId);
+    const url = `${origin}${path}`;
+    const transport = options.transport ?? "http";
+    const snippetResult = await this.getBundleSnippets(tenantId, bundleId, {
+      origin,
+      transport,
+      ...(transport === "sse"
+        ? { sseUrl: options.sseUrl ?? url }
+        : { remoteUrl: url }),
+    });
+    const ready =
+      bundle.status === "active" && bundle.activeRevisionId !== undefined;
+    const selfHostedUrl = "https://<your-domain>/mcp";
+    const selfHostedSnippets = await generateClientExportSnippets({
+      serverName: `bundle-${bundleId}`,
+      configPath: this.#configPath,
+      configObject: this.#configObject,
+      transport: "http",
+      remoteUrl: selfHostedUrl,
+      tokenEnv: true,
+    });
+    const exportPath = `/api/v1/tenants/${encodeURIComponent(tenantId)}/bundles/${encodeURIComponent(bundleId)}/export`;
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: bundle.contractName,
+      status: bundle.status,
+      ready,
+      ...(bundle.activeRevisionId !== undefined
+        ? { activeRevisionId: bundle.activeRevisionId }
+        : {}),
+      latestRevisionId: bundle.latestRevisionId,
+      toolCount: bundle.toolCount,
+      toolNames: bundle.tools.map((tool) => tool.name),
+      mcp: {
+        url,
+        path,
+        transport,
+        auth: {
+          type: "bearer",
+          header: "Authorization",
+          envVar: "CHAINMCP_TOKEN",
+          note: "Send Authorization: Bearer <CHAINMCP_TOKEN>. For local Studio connections, set CHAINMCP_TOKEN to the Studio bearer token shown at startup.",
+        },
+        test: {
+          method: "POST",
+          path: `/api/v1/tenants/${encodeURIComponent(tenantId)}/bundles/${encodeURIComponent(bundleId)}/mcp/test`,
+        },
+      },
+      snippets: snippetResult.snippets,
+      envInstructions: snippetResult.envInstructions,
+      eject: {
+        command: `npx chainmcp eject --bundle ${bundleId} --tenant ${tenantId} --output ./bundle-${bundleId}`,
+        note: "Self-hosted export requires a gateway config with shared storage and revisionRegistry enabled; the Studio endpoint above is ready immediately.",
+      },
+      export: {
+        path: exportPath,
+        downloadUrl: `${origin}${exportPath}`,
+        defaultTransport: "http",
+        availableTransports: ["http", "stdio"],
+        note: "Downloads a self-hosted MCP server archive for the selected revision. The archive excludes Studio admin surfaces and contains only environment-variable placeholders for credentials (CHAINMCP_TOKEN and any upstream auth you configure).",
+      },
+      selfHosted: {
+        baseUrlPlaceholder: selfHostedUrl,
+        envVar: "CHAINMCP_TOKEN",
+        note: "Replace the placeholder host with your deployed server origin, keep the /mcp path, and set CHAINMCP_TOKEN on both the server and client.",
+        snippets: selfHostedSnippets.snippets,
+      },
+      ...(ready
+        ? {}
+        : {
+            notice: `Bundle '${bundleId}' is '${bundle.status}'. Activate a revision before connecting.`,
+          }),
+    };
+  }
+
+  async exportBundle(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      readonly revisionId?: string | undefined;
+      readonly transport?: "http" | "stdio" | undefined;
+      readonly origin?: string | undefined;
+    } = {},
+  ): Promise<
+    DeclarativeAdminBundleExportResult & {
+      readonly revisionId: string;
+      readonly toolCount: number;
+    }
+  > {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+    );
+    const exporter = this.#bundleExporter;
+    if (exporter === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_UNAVAILABLE",
+        501,
+        "Bundle export is not configured for this admin surface",
+      );
+    }
+    const revision = resolved.revision!;
+    const revisionId = resolved.revisionId as string;
+    const definition = readBundleDefinition(revision);
+    if (definition === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_FAILED",
+        409,
+        `Bundle '${bundleId}' revision '${revisionId}' has no persisted definition`,
+      );
+    }
+    const sourceKeys = new Map<
+      string,
+      { readonly contractName: string; readonly revisionId: string }
+    >();
+    for (const entry of definition.tools) {
+      sourceKeys.set(`${entry.contract}\u0000${entry.revisionId}`, {
+        contractName: entry.contract,
+        revisionId: entry.revisionId,
+      });
+    }
+    const sources: DeclarativeAdminBundleExportSource[] = [];
+    for (const entry of sourceKeys.values()) {
+      const source = await this.#sourceStore.getSource(
+        tenantId,
+        entry.contractName,
+      );
+      if (source === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' has no persisted source definition`,
+        );
+      }
+      const storedRevision = source.revisions.find(
+        (candidate) => candidate.revisionId === entry.revisionId,
+      );
+      if (storedRevision === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' is not persisted`,
+        );
+      }
+      const specContent = await this.#sourceStore.getRevisionContent(
+        tenantId,
+        entry.contractName,
+        entry.revisionId,
+      );
+      if (specContent === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_BUNDLE_EXPORT_FAILED",
+          409,
+          `Bundle source '${entry.contractName}' revision '${entry.revisionId}' has no stored OpenAPI content`,
+        );
+      }
+      sources.push({
+        contractName: entry.contractName,
+        revisionId: entry.revisionId,
+        specContent,
+        strict: storedRevision.strict,
+        destinationPolicy: {
+          baseUrl: source.destinationPolicy.baseUrl,
+          allowedHosts: [...source.destinationPolicy.allowedHosts],
+          ...(source.destinationPolicy.allowInsecureHttp !== undefined
+            ? {
+                allowInsecureHttp: source.destinationPolicy.allowInsecureHttp,
+              }
+            : {}),
+        },
+      });
+    }
+    const input: DeclarativeAdminBundleExportInput = {
+      tenantId,
+      bundleId,
+      bundleRevisionId: revisionId,
+      contractName: resolved.bundle.contractName,
+      definition: toEditableBundleDefinition(definition),
+      destinationPolicy: {
+        baseUrl: revision.destinationPolicy.baseUrl,
+        allowedHosts: [...revision.destinationPolicy.allowedHosts],
+        ...(revision.destinationPolicy.allowInsecureHttp !== undefined
+          ? {
+              allowInsecureHttp: revision.destinationPolicy.allowInsecureHttp,
+            }
+          : {}),
+      },
+      requiredScopes: this.getBundleRequiredScopes(tenantId, bundleId),
+      toolNames: revision.tools.map((tool) => tool.name),
+      sources,
+      transport: options.transport ?? "http",
+      ...(options.origin !== undefined ? { origin: options.origin } : {}),
+    };
+    let result: DeclarativeAdminBundleExportResult;
+    try {
+      result = await exporter(input);
+    } catch (error) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_EXPORT_FAILED",
+        409,
+        `Bundle export failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return {
+      ...result,
+      contentType: result.contentType ?? "application/zip",
+      revisionId,
+      toolCount: revision.tools.length,
+    };
+  }
+
+  /** Lists the active bundle tools through the scoped runtime used by the MCP endpoint. */
+  testBundleMcp(
+    tenantId: string,
+    bundleId: string,
+  ): DeclarativeAdminMcpTestResult {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const runtime = this.getBundleRuntime(tenantId, bundleId);
+    const toolNames = runtime
+      .listTools({
+        requestId: `admin-mcp-test-${this.#now()}`,
+        tenantId,
+        principal: {
+          id: "admin-mcp-test",
+          scopes: this.getBundleRequiredScopes(tenantId, bundleId),
+        },
+      })
+      .map((tool) => tool.name);
+    const previewToolNames = bundle.tools.map((tool) => tool.name);
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      transport: "http",
+      toolCount: toolNames.length,
+      toolNames,
+      previewToolNames,
+      matchesPreview:
+        toolNames.length === previewToolNames.length &&
+        toolNames.every((name, index) => name === previewToolNames[index]),
+    };
+  }
+
+  getBundleRequiredScopes(tenantId: string, bundleId: string): string[] {
+    const registry = this.#gateway.getRegistry();
+    const active = registry.getActiveRevision(
+      tenantId,
+      bundleContractName(bundleId),
+    );
+    if (active === undefined) return [];
+    return [
+      ...new Set(
+        active.tools.flatMap((tool) => tool.operation.requiredScopes ?? []),
+      ),
+    ];
+  }
+
+  getBundleRuntime(tenantId: string, bundleId: string): ToolRuntime {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    if (bundle.activeRevisionId === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_NOT_ACTIVE",
+        409,
+        `Bundle '${bundleId}' is '${bundle.status}' and has no active revision`,
+      );
+    }
+    return this.#gateway.getContractRuntime(
+      tenantId,
+      bundleContractName(bundleId),
+    );
+  }
+
+  private resolveBundleRevision(
+    tenantId: string,
+    bundleId: string,
+    revisionId: string | undefined,
+    options: { allowAll?: boolean; allowAnyKnown?: boolean } = {},
+  ): {
+    readonly bundle: DeclarativeAdminBundleDetail;
+    readonly revisionId: string | "all";
+    readonly revision: ContractRevision | undefined;
+  } {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    if (revisionId === "all" && options.allowAll) {
+      return { bundle, revisionId: "all", revision: undefined };
+    }
+    const targetId =
+      revisionId ?? bundle.activeRevisionId ?? bundle.latestRevisionId;
+    if (targetId === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Bundle '${bundleId}' has no revisions`,
+      );
+    }
+    const summary = bundle.revisions.find(
+      (revision) => revision.revisionId === targetId,
+    );
+    const revision = this.#gateway.getRegistry().getRevision(targetId);
+    if (
+      summary === undefined ||
+      revision === undefined ||
+      revision.tenantId !== tenantId ||
+      revision.contractName !== bundle.contractName
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${targetId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    return { bundle, revisionId: targetId, revision };
+  }
+
+  private async queryBundleEvents(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      readonly revisionId?: string | "all" | undefined;
+      readonly toolName?: string | undefined;
+      readonly isError?: boolean | undefined;
+      readonly since: number;
+      readonly until: number;
+      readonly limit?: number | undefined;
+      readonly offset?: number | undefined;
+      readonly order?: "asc" | "desc" | undefined;
+    },
+  ): Promise<TelemetryEvent[]> {
+    if (!this.#storageDriver) return [];
+    const ringBuffer = this.#storageDriver.getTelemetryRingBuffer();
+    return await ringBuffer.query({
+      tenantId,
+      contractName: bundleContractName(bundleId),
+      ...(options.revisionId !== undefined && options.revisionId !== "all"
+        ? { contractRevision: options.revisionId }
+        : {}),
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      ...(options.isError !== undefined ? { isError: options.isError } : {}),
+      since: options.since,
+      until: options.until,
+      limit: options.limit ?? 10_000,
+      ...(options.offset !== undefined ? { offset: options.offset } : {}),
+      order: options.order ?? "asc",
+    });
+  }
+
+  private revisionToolNames(
+    bundle: DeclarativeAdminBundleDetail,
+    revisionId: string | "all",
+  ): string[] {
+    if (revisionId === "all") {
+      return [...new Set(bundle.revisions.flatMap((r) => r.toolNames))].sort();
+    }
+    const summary = bundle.revisions.find(
+      (revision) => revision.revisionId === revisionId,
+    );
+    return [...(summary?.toolNames ?? bundle.tools.map((t) => t.name))];
+  }
+
+  async getBundleMetrics(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | "all" | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+      toolName?: string | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleMetricsResponse> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+      { allowAll: true },
+    );
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since =
+      options.since ?? until - Math.max(1_000, options.windowMs ?? 3_600_000);
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: resolved.revisionId,
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      since,
+      until,
+      limit: 10_000,
+    });
+    const metrics = computeTelemetryMetrics(events, since, until);
+    const toolNames = this.revisionToolNames(
+      resolved.bundle,
+      resolved.revisionId,
+    );
+    const lastUsedByTool: Record<string, number> = {};
+    for (const event of events) {
+      if (event.toolName === undefined) continue;
+      const previous = lastUsedByTool[event.toolName] ?? 0;
+      if (event.timestamp > previous) {
+        lastUsedByTool[event.toolName] = event.timestamp;
+      }
+    }
+    const usedTools = new Set(metrics.byTool.map((tool) => tool.toolName));
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: resolved.bundle.contractName,
+      revisionId: resolved.revisionId,
+      ...(resolved.bundle.activeRevisionId !== undefined
+        ? { activeRevisionId: resolved.bundle.activeRevisionId }
+        : {}),
+      window: { since, until },
+      summary: metrics.summary,
+      byTool: metrics.byTool,
+      timeSeries: metrics.timeSeries,
+      unusedTools: toolNames.filter((name) => !usedTools.has(name)),
+      lastUsedByTool,
+    };
+  }
+
+  async getBundleTelemetry(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | "all" | undefined;
+      toolName?: string | undefined;
+      isError?: boolean | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      limit?: number | undefined;
+      offset?: number | undefined;
+      order?: "asc" | "desc" | undefined;
+    } = {},
+  ): Promise<{
+    readonly ok: true;
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly revisionId: string | "all";
+    readonly events: readonly TelemetryEventResponse[];
+    readonly count: number;
+  }> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+      { allowAll: true },
+    );
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since = options.since ?? until - 3_600_000;
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: resolved.revisionId,
+      ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
+      ...(options.isError !== undefined ? { isError: options.isError } : {}),
+      since,
+      until,
+      limit: options.limit ?? 100,
+      ...(options.offset !== undefined ? { offset: options.offset } : {}),
+      order: options.order ?? "desc",
+    });
+    const formatted = events.map(formatTelemetryEvent);
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      revisionId: resolved.revisionId,
+      events: formatted,
+      count: formatted.length,
+    };
+  }
+
+  async getBundleInsights(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      revisionId?: string | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+      analyzerOptions?: DiagnosticAnalyzerOptions | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleInsightsResponse> {
+    const resolved = this.resolveBundleRevision(
+      tenantId,
+      bundleId,
+      options.revisionId,
+    );
+    const revision = resolved.revision!;
+    const revisionId = resolved.revisionId as string;
+    const now = this.#now();
+    const windowMs = Math.max(1_000, options.windowMs ?? 3_600_000);
+    const until = options.until ?? now;
+    const since = options.since ?? until - windowMs;
+    const events = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const metrics = computeTelemetryMetrics(events, since, until);
+    const definition = readBundleDefinition(revision);
+    const registry = this.#gateway.getRegistry();
+    const entriesByName = new Map(
+      (definition?.tools ?? []).map((entry) => [entry.name, entry]),
+    );
+    const descriptors: ToolDiagnosticDescriptor[] = [];
+    for (const tool of revision.tools) {
+      const entry = entriesByName.get(tool.name);
+      const sourceRevision = entry
+        ? registry.getRevision(entry.revisionId)
+        : undefined;
+      const method = readOperationMethod(
+        sourceRevision?.metadata,
+        entry?.tool ?? tool.name,
+      );
+      const methodUpper = method?.toUpperCase() ?? "POST";
+      descriptors.push({
+        contractName: resolved.bundle.contractName,
+        name: tool.name,
+        method: methodUpper,
+        requestMethod: methodUpper,
+        policy: {
+          cacheTtlSeconds: tool.cache?.ttlSeconds ?? 0,
+          maxOutputTokens: tool.output?.maxTokens,
+          outputFields: tool.output?.fields,
+          timeoutMs: tool.timeoutMs,
+        },
+        inputSchema: tool.inputSchema as Record<string, unknown> | undefined,
+      });
+    }
+    const diagnostics = analyzeTelemetryDiagnostics(events, {
+      now,
+      windowMs: until - since,
+      tenantId,
+      descriptors,
+      ...options.analyzerOptions,
+    });
+    const usedTools = new Set(metrics.byTool.map((tool) => tool.toolName));
+    const toolNames = revision.tools.map((tool) => tool.name);
+    const unusedTools = toolNames.filter((name) => !usedTools.has(name));
+    const suggestions: DeclarativeAdminBundleSuggestion[] = [];
+    for (const name of unusedTools) {
+      suggestions.push({
+        id: `unused_${name}`,
+        kind: "remove_unused_tool",
+        severity: "info",
+        toolName: name,
+        title: `Unused tool '${name}' (0 calls)`,
+        message: `Tool '${name}' had no invocations in the selected window. Removing it from the next bundle revision reduces tool-list size and model prompt overhead.`,
+        evidence: { requests: 0, windowMs: until - since },
+        apply: { action: "remove_tool" },
+      });
+    }
+    for (const hint of diagnostics.hints) {
+      if (hint.recommendation.action === "configure_projection") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_projection",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          ...(hint.recommendation.suggestedOutputFields !== undefined
+            ? {
+                apply: {
+                  action: "set_projection" as const,
+                  projection: hint.recommendation.suggestedOutputFields,
+                },
+              }
+            : {}),
+        });
+      } else if (hint.recommendation.action === "configure_cache") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_cache",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          apply: {
+            action: "set_cache",
+            ttlSeconds: hint.recommendation.suggestedCacheTtlSeconds ?? 120,
+          },
+        });
+      } else if (hint.recommendation.action === "configure_timeout") {
+        suggestions.push({
+          id: hint.id,
+          kind: "configure_timeout",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+          ...(hint.recommendation.suggestedTimeoutMs !== undefined
+            ? {
+                apply: {
+                  action: "set_timeout" as const,
+                  timeoutMs: hint.recommendation.suggestedTimeoutMs,
+                },
+              }
+            : {}),
+        });
+      } else {
+        suggestions.push({
+          id: hint.id,
+          kind: "review_errors",
+          severity: hint.severity,
+          toolName: hint.toolName,
+          title: hint.title,
+          message: hint.message,
+          evidence: hint.evidence,
+        });
+      }
+    }
+    const baseDefinition = toEditableBundleDefinition(definition);
+    const candidateDefinition = applyBundleSuggestions(
+      baseDefinition,
+      suggestions,
+    );
+    const candidatePreview = this.previewBundle(tenantId, {
+      id: bundleId,
+      tools: candidateDefinition.tools.map(editableToolToReference),
+      maxTools: candidateDefinition.maxTools,
+    });
+    const diff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(revision),
+      (() => {
+        const resolvedPreview = resolveBundleSelection(registry, {
+          tenantId,
+          id: bundleId,
+          tools: candidateDefinition.tools.map(editableToolToReference),
+          maxTools: candidateDefinition.maxTools,
+        });
+        return bundleDiffToolsFromResolved(resolvedPreview);
+      })(),
+      {
+        proposalRevisionId: "candidate",
+        activeRevisionId: revision.revisionId,
+        tenantId,
+        bundleId,
+        contractName: resolved.bundle.contractName,
+      },
+    );
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: resolved.bundle.contractName,
+      revisionId,
+      window: { since, until },
+      toolCount: revision.tools.length,
+      metrics: {
+        summary: metrics.summary,
+        byTool: metrics.byTool,
+        timeSeries: metrics.timeSeries,
+      },
+      unusedTools,
+      diagnostics,
+      suggestions,
+      baseDefinition,
+      candidateDefinition,
+      candidatePreview,
+      diff,
+    };
+  }
+
+  async getBundleCompare(
+    tenantId: string,
+    bundleId: string,
+    options: {
+      fromRevisionId?: string | undefined;
+      toRevisionId?: string | undefined;
+      since?: number | undefined;
+      until?: number | undefined;
+      windowMs?: number | undefined;
+    } = {},
+  ): Promise<DeclarativeAdminBundleCompareResponse> {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const toRevisionId =
+      options.toRevisionId ??
+      bundle.activeRevisionId ??
+      bundle.latestRevisionId;
+    if (toRevisionId === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Bundle '${bundleId}' has no revisions`,
+      );
+    }
+    const toSummary = bundle.revisions.find(
+      (revision) => revision.revisionId === toRevisionId,
+    );
+    if (toSummary === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${toRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const ordered = [...bundle.revisions].sort(
+      (a, b) => a.createdAt - b.createdAt,
+    );
+    const toIndex = ordered.findIndex(
+      (revision) => revision.revisionId === toRevisionId,
+    );
+    const fromRevisionId =
+      options.fromRevisionId ??
+      (toIndex > 0
+        ? ordered[toIndex - 1]!.revisionId
+        : bundle.activeRevisionId && bundle.activeRevisionId !== toRevisionId
+          ? bundle.activeRevisionId
+          : ordered[0]!.revisionId);
+    if (
+      !bundle.revisions.some(
+        (revision) => revision.revisionId === fromRevisionId,
+      )
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${fromRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const now = this.#now();
+    const until = options.until ?? now;
+    const since =
+      options.since ?? until - Math.max(1_000, options.windowMs ?? 3_600_000);
+    const fromEvents = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: fromRevisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const toEvents = await this.queryBundleEvents(tenantId, bundleId, {
+      revisionId: toRevisionId,
+      since,
+      until,
+      limit: 10_000,
+    });
+    const fromMetrics = computeTelemetryMetrics(fromEvents, since, until);
+    const toMetrics = computeTelemetryMetrics(toEvents, since, until);
+    const fromSummary = bundle.revisions.find(
+      (revision) => revision.revisionId === fromRevisionId,
+    )!;
+    const fromByTool = new Map(
+      fromMetrics.byTool.map((tool) => [tool.toolName, tool]),
+    );
+    const toByTool = new Map(
+      toMetrics.byTool.map((tool) => [tool.toolName, tool]),
+    );
+    const toolNames = [
+      ...new Set([...fromByTool.keys(), ...toByTool.keys()]),
+    ].sort();
+    const byTool: DeclarativeAdminBundleToolComparison[] = toolNames.map(
+      (toolName) => {
+        const fromTool = fromByTool.get(toolName) ?? null;
+        const toTool = toByTool.get(toolName) ?? null;
+        return {
+          toolName,
+          from: fromTool,
+          to: toTool,
+          delta: {
+            requests: (toTool?.requests ?? 0) - (fromTool?.requests ?? 0),
+            errors: (toTool?.errors ?? 0) - (fromTool?.errors ?? 0),
+            tokens: (toTool?.tokens ?? 0) - (fromTool?.tokens ?? 0),
+            avgDurationMs:
+              (toTool?.avgDurationMs ?? 0) - (fromTool?.avgDurationMs ?? 0),
+          },
+        };
+      },
+    );
+    const round = (value: number) => Math.round(value * 1000) / 1000;
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      contractName: bundle.contractName,
+      fromRevisionId,
+      toRevisionId,
+      window: { since, until },
+      from: {
+        revisionId: fromRevisionId,
+        toolCount: fromSummary.toolCount,
+        summary: fromMetrics.summary,
+      },
+      to: {
+        revisionId: toRevisionId,
+        toolCount: toSummary.toolCount,
+        summary: toMetrics.summary,
+      },
+      delta: {
+        requests:
+          toMetrics.summary.totalRequests - fromMetrics.summary.totalRequests,
+        errors: toMetrics.summary.totalErrors - fromMetrics.summary.totalErrors,
+        errorRate: round(
+          toMetrics.summary.errorRate - fromMetrics.summary.errorRate,
+        ),
+        cached: toMetrics.summary.totalCached - fromMetrics.summary.totalCached,
+        cacheHitRatio: round(
+          toMetrics.summary.cacheHitRatio - fromMetrics.summary.cacheHitRatio,
+        ),
+        totalTokens:
+          toMetrics.summary.totalTokens - fromMetrics.summary.totalTokens,
+        avgTokensPerRequest:
+          toMetrics.summary.avgTokensPerRequest -
+          fromMetrics.summary.avgTokensPerRequest,
+        avgDurationMs:
+          toMetrics.summary.avgDurationMs - fromMetrics.summary.avgDurationMs,
+        p95DurationMs:
+          toMetrics.summary.p95DurationMs - fromMetrics.summary.p95DurationMs,
+      },
+      byTool,
+    };
   }
 
   /** List pending bundle proposals for one bundle or every bundle of a tenant. */
@@ -1636,6 +2695,7 @@ export class DeclarativeAdmin {
         );
       }
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const now = this.#now();
       const until = url.searchParams.has("until")
         ? Number(url.searchParams.get("until"))
@@ -1651,6 +2711,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         ...(tenantParam ? { tenantId: tenantParam } : {}),
         ...(toolName ? { toolName } : {}),
+        ...scope,
         since,
         until,
         limit: 10_000,
@@ -1676,6 +2737,7 @@ export class DeclarativeAdmin {
         );
       }
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const statusParam = url.searchParams.get("status") ?? undefined;
       const isError =
         statusParam === "error"
@@ -1705,6 +2767,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         ...(tenantParam ? { tenantId: tenantParam } : {}),
         ...(toolName ? { toolName } : {}),
+        ...scope,
         ...(isError !== undefined ? { isError } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(until !== undefined ? { until } : {}),
@@ -1817,6 +2880,7 @@ export class DeclarativeAdmin {
       const tenant = segments[1]!;
       assertTenantAllowed(principal, tenant);
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const now = this.#now();
       const until = url.searchParams.has("until")
         ? Number(url.searchParams.get("until"))
@@ -1832,6 +2896,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         tenantId: tenant,
         ...(toolName ? { toolName } : {}),
+        ...scope,
         since,
         until,
         limit: 10_000,
@@ -1851,6 +2916,7 @@ export class DeclarativeAdmin {
       const tenant = segments[1]!;
       assertTenantAllowed(principal, tenant);
       const toolName = url.searchParams.get("tool") ?? undefined;
+      const scope = readTelemetryScopeQuery(url);
       const statusParam = url.searchParams.get("status") ?? undefined;
       const isError =
         statusParam === "error"
@@ -1880,6 +2946,7 @@ export class DeclarativeAdmin {
       const rawEvents = await ringBuffer.query({
         tenantId: tenant,
         ...(toolName ? { toolName } : {}),
+        ...scope,
         ...(isError !== undefined ? { isError } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(until !== undefined ? { until } : {}),
@@ -1898,6 +2965,21 @@ export class DeclarativeAdmin {
     ) {
       return await this.handleSpecIntake(
         request,
+        segments[1] ?? "",
+        principal,
+        route,
+      );
+    }
+
+    if (
+      segments.length >= 3 &&
+      segments[0] === "tenants" &&
+      segments[2] === "sources"
+    ) {
+      return await this.handleSourceRoutes(
+        request,
+        url,
+        segments.slice(3),
         segments[1] ?? "",
         principal,
         route,
@@ -1967,12 +3049,37 @@ export class DeclarativeAdmin {
 
         case "tools": {
           assertMethod(request, ["GET"]);
-          const active = this.#gateway
-            .getRegistry()
-            .getActiveRevision(tenantId, contractName);
-          const activeRecord = await this.#store
-            .getActive(tenantId, contractName)
-            .catch(() => undefined);
+          const requestedRevisionId =
+            url.searchParams.get("revision") ?? undefined;
+          let active =
+            requestedRevisionId !== undefined
+              ? this.#gateway.getRegistry().getRevision(requestedRevisionId)
+              : this.#gateway
+                  .getRegistry()
+                  .getActiveRevision(tenantId, contractName);
+          if (
+            requestedRevisionId !== undefined &&
+            (!active ||
+              active.tenantId !== tenantId ||
+              active.contractName !== contractName)
+          ) {
+            throw new DeclarativeAdminError(
+              "ADMIN_REVISION_UNKNOWN",
+              404,
+              `Revision '${requestedRevisionId}' was not found for contract '${contractName}'`,
+            );
+          }
+          const activeRecord =
+            requestedRevisionId !== undefined
+              ? undefined
+              : await this.#store
+                  .getActive(tenantId, contractName)
+                  .catch(() => undefined);
+          if (requestedRevisionId === undefined && active === undefined) {
+            active = latestByCreatedAt(
+              this.#gateway.getRegistry().listRevisions(tenantId, contractName),
+            );
+          }
 
           let tools: DeclarativeAdminToolSummary[];
           const operationMeta = readToolOperationMeta(active?.metadata);
@@ -2011,6 +3118,9 @@ export class DeclarativeAdmin {
             tenantId,
             contractName,
             revisionId: active?.revisionId ?? activeRecord?.revisionId ?? null,
+            ...(active
+              ? { status: active.status, active: active.status === "active" }
+              : {}),
             tools,
           });
         }
@@ -2201,21 +3311,32 @@ export class DeclarativeAdmin {
     assertMethod(request, ["POST"]);
 
     const input = await readSpecIntakeInput(request, this.#maxRequestBytes);
-    if (!CONTRACT_NAME.test(input.contract)) {
+    let contractName = input.contract;
+    if (contractName !== undefined && !CONTRACT_NAME.test(contractName)) {
       throw new DeclarativeAdminError(
         "ADMIN_REQUEST_INVALID",
         400,
         "Spec intake requires a valid 'contract' name (1-64 alphanumeric, hyphen, or underscore characters)",
       );
     }
-    const binding = this.#bindings.get(bindingKey(tenantId, input.contract));
-    if (binding === undefined) {
+
+    const existingBinding =
+      contractName !== undefined
+        ? this.#bindings.get(bindingKey(tenantId, contractName))
+        : undefined;
+    let destinationPolicy =
+      existingBinding?.destinationPolicy ??
+      (input.destination !== undefined
+        ? buildSpecDestinationPolicy(input.destination)
+        : undefined);
+    if (destinationPolicy === undefined) {
       throw new DeclarativeAdminError(
-        "ADMIN_CONTRACT_UNKNOWN",
-        404,
-        `No admin binding is configured for tenant '${tenantId}' and contract '${input.contract}'`,
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Spec intake for a new contract requires 'baseUrl' (or a pre-bound contract binding)",
       );
     }
+    const destinationPolicyForFetch = destinationPolicy;
 
     let content: string;
     let resolvedUrl: string | undefined;
@@ -2223,14 +3344,14 @@ export class DeclarativeAdmin {
       try {
         const loaded = await loadSpec({
           source: input.url,
-          allowHttp: binding.destinationPolicy.allowInsecureHttp === true,
+          allowHttp: destinationPolicyForFetch.allowInsecureHttp === true,
           timeoutMs: DEFAULT_SPEC_TIMEOUT_MS,
           maxBytes: DEFAULT_SPEC_MAX_BYTES,
-          ...(binding.resolveHost === undefined
+          ...(existingBinding?.resolveHost === undefined
             ? {}
-            : { resolver: binding.resolveHost }),
+            : { resolver: existingBinding.resolveHost }),
           validateUrl: (url) => {
-            assertSpecUrlWithinPolicy(url, binding.destinationPolicy);
+            assertSpecUrlWithinPolicy(url, destinationPolicyForFetch);
           },
         });
         content = loaded.content;
@@ -2254,6 +3375,21 @@ export class DeclarativeAdmin {
         400,
         "Specification content must not be empty",
       );
+    }
+
+    if (contractName === undefined) {
+      contractName = deriveContractNameFromSpec(content);
+    }
+    const bindingKeyValue = bindingKey(tenantId, contractName);
+    const binding =
+      this.#bindings.get(bindingKeyValue) ??
+      ({
+        tenantId,
+        contractName,
+        destinationPolicy,
+      } satisfies DeclarativeAdminContractBinding);
+    if (this.#bindings.get(bindingKeyValue) !== undefined) {
+      destinationPolicy = binding.destinationPolicy;
     }
 
     const compiled = compileOpenApi(content, { strict: input.strict });
@@ -2292,10 +3428,10 @@ export class DeclarativeAdmin {
     try {
       revision = await this.#gateway.publishContract({
         tenantId,
-        contractName: input.contract,
+        contractName,
         source: content,
         strict: input.strict,
-        destinationPolicy: binding.destinationPolicy,
+        destinationPolicy,
         ...(binding.limits === undefined ? {} : { limits: binding.limits }),
         ...(binding.credentialProvider === undefined
           ? {}
@@ -2314,19 +3450,45 @@ export class DeclarativeAdmin {
           toolSummaries: tools,
           diagnostics: compiled.diagnostics,
         },
-        autoActivate: false,
+        autoActivate: input.activate,
       });
     } catch (error) {
       throw mapGatewayFailure(error);
     }
 
+    this.#bindings.set(bindingKeyValue, binding);
+
+    const storedRevision: StoredSpecSourceRevision = {
+      revisionId: revision.revisionId,
+      createdAt: revision.createdAt,
+      sourceKind: input.kind,
+      ...(resolvedUrl === undefined ? {} : { specUrl: resolvedUrl }),
+      strict: input.strict,
+      sourceHash: compiled.sourceHash,
+      contractRevision: compiled.contractRevision,
+      toolCount: tools.length,
+      tools,
+      diagnostics: compiled.diagnostics,
+    };
+    await this.#sourceStore.upsertRevision({
+      tenantId,
+      contractName,
+      destinationPolicy,
+      ...(binding.limits === undefined ? {} : { limits: binding.limits }),
+      revision: storedRevision,
+      content,
+      ...(revision.status === "active"
+        ? { activeRevisionId: revision.revisionId }
+        : {}),
+    });
+
     const result: DeclarativeAdminSpecIntakeResult = {
       ok: true,
       tenantId,
-      contractName: input.contract,
+      contractName,
       revisionId: revision.revisionId,
       gatewayRevisionId: revision.revisionId,
-      status: "draft",
+      status: revision.status === "active" ? "active" : "draft",
       source: {
         kind: input.kind,
         ...(resolvedUrl === undefined ? {} : { url: resolvedUrl }),
@@ -2348,7 +3510,7 @@ export class DeclarativeAdmin {
       route,
       tokenId: principal.tokenId,
       tenantId,
-      contractName: input.contract,
+      contractName,
       revisionId: revision.revisionId,
       gatewayRevisionId: revision.revisionId,
       toolCount: tools.length,
@@ -2356,6 +3518,352 @@ export class DeclarativeAdmin {
     });
 
     return jsonResponse(201, result);
+  }
+
+  private async handleSourceRoutes(
+    request: Request,
+    url: URL,
+    rest: readonly string[],
+    tenantId: string,
+    principal: DeclarativeAdminPrincipal,
+    route: string,
+  ): Promise<Response> {
+    assertTenantAllowed(principal, tenantId);
+
+    if (rest.length === 0) {
+      if (request.method === "POST") {
+        return await this.handleSpecIntake(request, tenantId, principal, route);
+      }
+      assertMethod(request, ["GET"]);
+      const sources: DeclarativeAdminSourceSummary[] = [];
+      for (const summary of await this.listSourceSummaries(tenantId)) {
+        sources.push(summary);
+      }
+      return jsonResponse(200, {
+        tenantId,
+        sources,
+        count: sources.length,
+      });
+    }
+
+    const contractName = rest[0] ?? "";
+    if (!CONTRACT_NAME.test(contractName)) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No source contract '${contractName}' exists for tenant '${tenantId}'`,
+      );
+    }
+
+    if (rest.length === 1) {
+      assertMethod(request, ["GET"]);
+      const revisionId = url.searchParams.get("revision") ?? undefined;
+      const detail = await this.getSourceDetail(
+        tenantId,
+        contractName,
+        revisionId,
+      );
+      if (!detail) {
+        throw new DeclarativeAdminError(
+          "ADMIN_CONTRACT_UNKNOWN",
+          404,
+          `No source contract '${contractName}' exists for tenant '${tenantId}'`,
+        );
+      }
+      return jsonResponse(200, detail);
+    }
+
+    if (rest.length === 2 && rest[1] === "revisions") {
+      assertMethod(request, ["GET"]);
+      const detail = await this.getSourceDetail(tenantId, contractName);
+      if (!detail) {
+        throw new DeclarativeAdminError(
+          "ADMIN_CONTRACT_UNKNOWN",
+          404,
+          `No source contract '${contractName}' exists for tenant '${tenantId}'`,
+        );
+      }
+      return jsonResponse(200, detail);
+    }
+
+    if (
+      rest.length === 4 &&
+      rest[1] === "revisions" &&
+      (rest[3] === "activate" || rest[3] === "rollback")
+    ) {
+      assertMethod(request, ["POST"]);
+      const revisionId = rest[2] ?? "";
+      return await this.activateSourceRevisionResponse(
+        tenantId,
+        contractName,
+        revisionId,
+        rest[3],
+        principal,
+        route,
+      );
+    }
+
+    if (
+      rest.length === 2 &&
+      (rest[1] === "activate" || rest[1] === "rollback")
+    ) {
+      assertMethod(request, ["POST"]);
+      const revisionId = readGatewayRevisionId(
+        await readJsonBody(request, this.#maxRequestBytes),
+      );
+      return await this.activateSourceRevisionResponse(
+        tenantId,
+        contractName,
+        revisionId,
+        rest[1],
+        principal,
+        route,
+      );
+    }
+
+    throw routeNotFound(request);
+  }
+
+  private async activateSourceRevisionResponse(
+    tenantId: string,
+    contractName: string,
+    revisionId: string,
+    action: "activate" | "rollback",
+    principal: DeclarativeAdminPrincipal,
+    route: string,
+  ): Promise<Response> {
+    const key = bindingKey(tenantId, contractName);
+    let binding = this.#bindings.get(key);
+    if (binding === undefined) {
+      const record = await this.#sourceStore.getSource(tenantId, contractName);
+      if (record !== undefined) {
+        binding = sourceRecordToBinding(record);
+        this.#bindings.set(key, binding);
+      }
+    }
+    if (binding === undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_CONTRACT_UNKNOWN",
+        404,
+        `No source contract '${contractName}' exists for tenant '${tenantId}'`,
+      );
+    }
+    const registry = this.#gateway.getRegistry();
+    const revision = registry.getRevision(revisionId);
+    if (
+      !revision ||
+      revision.tenantId !== tenantId ||
+      revision.contractName !== contractName
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${revisionId}' was not found for contract '${contractName}'`,
+      );
+    }
+    let activated: ContractRevision;
+    try {
+      activated = await this.#gateway.activateRevision(
+        tenantId,
+        contractName,
+        revisionId,
+      );
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    await this.#sourceStore.setActiveRevision(
+      tenantId,
+      contractName,
+      revisionId,
+    );
+    await this.emitAudit({
+      type:
+        action === "rollback"
+          ? "admin_source_rollback"
+          : "admin_source_activate",
+      timestamp: this.#now(),
+      route,
+      tokenId: principal.tokenId,
+      tenantId,
+      contractName,
+      revisionId,
+      gatewayRevisionId: activated.revisionId,
+      toolCount: activated.tools.length,
+    });
+    const detail = await this.getSourceDetail(
+      tenantId,
+      contractName,
+      revisionId,
+    );
+    return jsonResponse(200, detail);
+  }
+
+  private async listSourceSummaries(
+    tenantId: string,
+  ): Promise<DeclarativeAdminSourceSummary[]> {
+    const names = new Set<string>();
+    for (const binding of this.#bindings.values()) {
+      if (binding.tenantId === tenantId) names.add(binding.contractName);
+    }
+    const records = await this.#sourceStore.listSources();
+    for (const record of records) {
+      if (record.tenantId === tenantId) names.add(record.contractName);
+    }
+    for (const contract of this.#gateway.getRegistry().listContracts()) {
+      if (
+        contract.tenantId === tenantId &&
+        !isBundleContractName(contract.contractName)
+      ) {
+        names.add(contract.contractName);
+      }
+    }
+    const summaries: DeclarativeAdminSourceSummary[] = [];
+    for (const name of [...names].sort()) {
+      const summary = await this.buildSourceSummary(tenantId, name);
+      if (summary) summaries.push(summary);
+    }
+    return summaries;
+  }
+
+  private async buildSourceSummary(
+    tenantId: string,
+    contractName: string,
+  ): Promise<DeclarativeAdminSourceSummary | undefined> {
+    const key = bindingKey(tenantId, contractName);
+    let binding = this.#bindings.get(key);
+    const record = await this.#sourceStore.getSource(tenantId, contractName);
+    if (binding === undefined && record !== undefined) {
+      binding = sourceRecordToBinding(record);
+      this.#bindings.set(key, binding);
+    }
+    const registry = this.#gateway.getRegistry();
+    const gatewayRevisions = registry.listRevisions(tenantId, contractName);
+    if (
+      binding === undefined &&
+      record === undefined &&
+      gatewayRevisions.length === 0
+    ) {
+      return undefined;
+    }
+    const active = registry.getActiveRevision(tenantId, contractName);
+    const storedById = new Map(
+      (record?.revisions ?? []).map((revision) => [
+        revision.revisionId,
+        revision,
+      ]),
+    );
+    const gatewayById = new Map(
+      gatewayRevisions.map((revision) => [revision.revisionId, revision]),
+    );
+    const revisionIds = new Set<string>([
+      ...storedById.keys(),
+      ...gatewayById.keys(),
+    ]);
+    const revisions: DeclarativeAdminSourceRevisionSummary[] = [];
+    for (const revisionId of revisionIds) {
+      const stored = storedById.get(revisionId);
+      const gatewayRevision = gatewayById.get(revisionId);
+      const metadataTools = gatewayRevision?.metadata?.toolSummaries;
+      const metadataToolCount = Array.isArray(metadataTools)
+        ? metadataTools.length
+        : undefined;
+      revisions.push({
+        revisionId,
+        createdAt:
+          stored?.createdAt ?? gatewayRevision?.createdAt ?? this.#now(),
+        status: gatewayRevision?.status ?? "candidate",
+        active: active?.revisionId === revisionId,
+        sourceKind: stored?.sourceKind ?? "content",
+        ...(stored?.specUrl !== undefined ? { specUrl: stored.specUrl } : {}),
+        strict: stored?.strict ?? true,
+        sourceHash: stored?.sourceHash ?? gatewayRevision?.sourceHash ?? "",
+        contractRevision: stored?.contractRevision ?? "",
+        toolCount:
+          stored?.toolCount ??
+          gatewayRevision?.tools.length ??
+          metadataToolCount ??
+          0,
+      });
+    }
+    revisions.sort(
+      (a, b) =>
+        a.createdAt - b.createdAt || a.revisionId.localeCompare(b.revisionId),
+    );
+    const latest = latestByCreatedAt(revisions);
+    const destinationPolicy =
+      binding?.destinationPolicy ?? record?.destinationPolicy;
+    if (destinationPolicy === undefined) return undefined;
+    const limits = binding?.limits ?? record?.limits;
+    return {
+      tenantId,
+      contractName,
+      destination: {
+        baseUrl: destinationPolicy.baseUrl,
+        allowedHosts: [...destinationPolicy.allowedHosts],
+        ...(destinationPolicy.allowInsecureHttp !== undefined
+          ? { allowInsecureHttp: destinationPolicy.allowInsecureHttp }
+          : {}),
+      },
+      ...(limits !== undefined ? { limits: { ...limits } } : {}),
+      ...(active?.revisionId !== undefined
+        ? { activeRevisionId: active.revisionId }
+        : record?.activeRevisionId !== undefined
+          ? { activeRevisionId: record.activeRevisionId }
+          : {}),
+      ...(latest !== undefined ? { latestRevisionId: latest.revisionId } : {}),
+      updatedAt: record?.updatedAt ?? latest?.createdAt ?? this.#now(),
+      persisted: record !== undefined,
+      revisions,
+    };
+  }
+
+  private async getSourceDetail(
+    tenantId: string,
+    contractName: string,
+    revisionId?: string,
+  ): Promise<DeclarativeAdminSourceDetail | undefined> {
+    const summary = await this.buildSourceSummary(tenantId, contractName);
+    if (summary === undefined) return undefined;
+    const registry = this.#gateway.getRegistry();
+    const selectedRevisionId =
+      revisionId ?? summary.activeRevisionId ?? summary.latestRevisionId;
+    const selectedRevision =
+      selectedRevisionId !== undefined
+        ? registry.getRevision(selectedRevisionId)
+        : undefined;
+    if (
+      selectedRevision !== undefined &&
+      (selectedRevision.tenantId !== tenantId ||
+        selectedRevision.contractName !== contractName)
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${selectedRevisionId}' was not found for contract '${contractName}'`,
+      );
+    }
+    const operationMeta = readToolOperationMeta(selectedRevision?.metadata);
+    const tools: DeclarativeAdminToolSummary[] = (
+      selectedRevision?.tools ?? []
+    ).map((tool) => {
+      const meta = operationMeta.get(tool.name);
+      return {
+        name: tool.name,
+        description: tool.description,
+        contractRevision:
+          tool.contractRevision ?? selectedRevision?.revisionId ?? "",
+        requiredScopes: [...(tool.operation.requiredScopes ?? [])],
+        inputSchema: tool.inputSchema,
+        enabled: true,
+        ...(meta?.method !== undefined ? { method: meta.method } : {}),
+        ...(meta?.path !== undefined ? { path: meta.path } : {}),
+      };
+    });
+    return {
+      ...summary,
+      ...(selectedRevisionId !== undefined ? { selectedRevisionId } : {}),
+      tools,
+    };
   }
 
   private async handleBundleRoutes(
@@ -2405,19 +3913,259 @@ export class DeclarativeAdmin {
       return jsonResponse(200, bundle);
     }
 
+    if (rest.length === 2 && rest[1] === "diff") {
+      if (request.method === "GET") {
+        const fromRevisionId = url.searchParams.get("from") ?? undefined;
+        const toRevisionId = url.searchParams.get("to") ?? undefined;
+        return jsonResponse(
+          200,
+          this.diffBundleRevisions(
+            tenantId,
+            bundleId,
+            fromRevisionId,
+            toRevisionId,
+          ),
+        );
+      }
+      assertMethod(request, ["POST"]);
+      const rawBody = await readJsonBody(request, this.#maxRequestBytes);
+      const input = readBundlePublishInput({
+        ...(isRecord(rawBody) ? rawBody : {}),
+        id: bundleId,
+      });
+      return jsonResponse(
+        200,
+        this.previewBundleChange(tenantId, bundleId, input),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "refresh-pins") {
+      assertMethod(request, ["POST"]);
+      const rawBody = (await readJsonBody(request, this.#maxRequestBytes).catch(
+        () => ({}),
+      )) as Record<string, unknown>;
+      const revisionId =
+        typeof rawBody.revisionId === "string" &&
+        rawBody.revisionId.trim().length > 0
+          ? rawBody.revisionId
+          : undefined;
+      return jsonResponse(
+        200,
+        this.refreshBundleSourcePins(tenantId, bundleId, revisionId),
+      );
+    }
+
+    if (rest.length === 3 && rest[1] === "revisions") {
+      assertMethod(request, ["GET"]);
+      const revisionId = rest[2] ?? "";
+      const bundle = this.requireBundle(tenantId, bundleId);
+      const revision = bundle.revisions.find(
+        (candidate) => candidate.revisionId === revisionId,
+      );
+      if (revision === undefined) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REVISION_UNKNOWN",
+          404,
+          `Revision '${revisionId}' was not found for bundle '${bundleId}'`,
+        );
+      }
+      return jsonResponse(200, {
+        tenantId,
+        bundleId,
+        contractName: bundle.contractName,
+        revision,
+      });
+    }
+
     if (rest.length === 2 && rest[1] === "snippets") {
       assertMethod(request, ["GET"]);
       const transportParam = url.searchParams.get("transport");
       const transport =
-        transportParam === "sse" || transportParam === "stdio"
+        transportParam === "sse" ||
+        transportParam === "stdio" ||
+        transportParam === "http"
           ? transportParam
-          : "stdio";
+          : "http";
       const sseUrl = url.searchParams.get("sseUrl") ?? undefined;
+      const remoteUrl = url.searchParams.get("remoteUrl") ?? undefined;
       const snippets = await this.getBundleSnippets(tenantId, bundleId, {
         transport,
         sseUrl,
+        remoteUrl,
+        origin: url.origin,
       });
       return jsonResponse(200, snippets);
+    }
+
+    if (rest.length === 2 && rest[1] === "export") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const transport =
+        url.searchParams.get("transport") === "stdio" ? "stdio" : "http";
+      const archive = await this.exportBundle(tenantId, bundleId, {
+        ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+        transport,
+        origin: url.origin,
+      });
+      await this.emitAudit({
+        type: "admin_bundle_export",
+        timestamp: this.#now(),
+        route,
+        tokenId: principal.tokenId,
+        tenantId,
+        contractName: bundleContractName(bundleId),
+        revisionId: archive.revisionId,
+        toolCount: archive.toolCount,
+        reason: `zip_${transport}`,
+      });
+      const safeFileName = archive.fileName.replace(/["\\\r\n]/g, "_");
+      const headers = new Headers({
+        "content-type": archive.contentType ?? "application/zip",
+        "content-disposition": `attachment; filename="${safeFileName}"`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-length": String(archive.bytes.byteLength),
+      });
+      return new Response(Buffer.from(archive.bytes), {
+        status: 200,
+        headers,
+      });
+    }
+
+    if (rest.length === 2 && rest[1] === "connect") {
+      assertMethod(request, ["GET"]);
+      const transportParam = url.searchParams.get("transport");
+      const transport = transportParam === "sse" ? "sse" : "http";
+      const sseUrl = url.searchParams.get("sseUrl") ?? undefined;
+      const connection = await this.getBundleConnection(tenantId, bundleId, {
+        origin: url.origin,
+        transport,
+        ...(sseUrl !== undefined ? { sseUrl } : {}),
+      });
+      return jsonResponse(200, connection);
+    }
+
+    if (rest.length === 3 && rest[1] === "mcp" && rest[2] === "test") {
+      assertMethod(request, ["POST"]);
+      return jsonResponse(200, this.testBundleMcp(tenantId, bundleId));
+    }
+
+    if (rest.length === 2 && rest[1] === "metrics") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleMetrics(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+          ...(toolName !== undefined ? { toolName } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "insights") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleInsights(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "compare") {
+      assertMethod(request, ["GET"]);
+      const fromParam = url.searchParams.get("from") ?? undefined;
+      const toParam = url.searchParams.get("to") ?? undefined;
+      const windowMs = url.searchParams.has("windowMs")
+        ? Number(url.searchParams.get("windowMs"))
+        : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleCompare(tenantId, bundleId, {
+          ...(fromParam !== undefined ? { fromRevisionId: fromParam } : {}),
+          ...(toParam !== undefined ? { toRevisionId: toParam } : {}),
+          ...(windowMs !== undefined && Number.isFinite(windowMs)
+            ? { windowMs }
+            : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+        }),
+      );
+    }
+
+    if (rest.length === 2 && rest[1] === "telemetry") {
+      assertMethod(request, ["GET"]);
+      const revisionParam = url.searchParams.get("revision") ?? undefined;
+      const statusParam = url.searchParams.get("status") ?? undefined;
+      const isError =
+        statusParam === "error"
+          ? true
+          : statusParam === "success"
+            ? false
+            : undefined;
+      const since = url.searchParams.has("since")
+        ? Number(url.searchParams.get("since"))
+        : undefined;
+      const until = url.searchParams.has("until")
+        ? Number(url.searchParams.get("until"))
+        : undefined;
+      const limit = url.searchParams.has("limit")
+        ? Math.min(1000, Math.max(1, Number(url.searchParams.get("limit"))))
+        : 100;
+      const offset = url.searchParams.has("offset")
+        ? Math.max(0, Number(url.searchParams.get("offset")))
+        : 0;
+      const order = url.searchParams.get("order") === "asc" ? "asc" : "desc";
+      const toolName = url.searchParams.get("tool") ?? undefined;
+      return jsonResponse(
+        200,
+        await this.getBundleTelemetry(tenantId, bundleId, {
+          ...(revisionParam !== undefined ? { revisionId: revisionParam } : {}),
+          ...(toolName !== undefined ? { toolName } : {}),
+          ...(isError !== undefined ? { isError } : {}),
+          ...(since !== undefined && Number.isFinite(since) ? { since } : {}),
+          ...(until !== undefined && Number.isFinite(until) ? { until } : {}),
+          limit,
+          offset,
+          order,
+        }),
+      );
     }
 
     if (rest.length === 2 && rest[1] === "proposals") {
@@ -2665,15 +4413,49 @@ export class DeclarativeAdmin {
     const revisions = registry.listRevisions(tenantId, contractName);
     if (revisions.length === 0) return undefined;
     const active = registry.getActiveRevision(tenantId, contractName);
-    const latest = revisions[revisions.length - 1]!;
+    const latest = latestByCreatedAt(revisions) ?? revisions[0]!;
     const representative = active ?? latest;
     const definition =
       readBundleDefinition(representative) ?? readBundleDefinition(latest);
+    const sourcePinCache = new Map<
+      string,
+      { activeRevisionId?: string; latestRevisionId?: string }
+    >();
+    const readSourcePinState = (contract: string) => {
+      const cached = sourcePinCache.get(contract);
+      if (cached) return cached;
+      const sourceRevisions = registry.listRevisions(tenantId, contract);
+      const activeSource = registry.getActiveRevision(tenantId, contract);
+      const latestSource = latestByCreatedAt(sourceRevisions);
+      const state = {
+        ...(activeSource ? { activeRevisionId: activeSource.revisionId } : {}),
+        ...(latestSource ? { latestRevisionId: latestSource.revisionId } : {}),
+      };
+      sourcePinCache.set(contract, state);
+      return state;
+    };
     const tools = (definition?.tools ?? []).map((entry) => {
       const sourceRevision = registry.getRevision(entry.revisionId);
       const sourceTool = sourceRevision?.tools.find(
         (candidate) => candidate.name === entry.tool,
       );
+      const pinState = readSourcePinState(entry.contract);
+      let baseName = entry.name;
+      if (
+        entry.prefix !== undefined &&
+        baseName.startsWith(`${entry.prefix}__`)
+      ) {
+        baseName = baseName.slice(entry.prefix.length + 2);
+      }
+      const nameOverride = baseName !== entry.tool ? baseName : undefined;
+      const sourceOutdated =
+        pinState.activeRevisionId !== undefined
+          ? pinState.activeRevisionId !== entry.revisionId
+          : pinState.latestRevisionId !== undefined
+            ? pinState.latestRevisionId !== entry.revisionId
+            : false;
+      const projection = entry.projection ?? sourceTool?.output?.fields;
+      const cache = entry.cache ?? sourceTool?.cache;
       return {
         name: entry.name,
         description: entry.description ?? sourceTool?.description ?? "",
@@ -2681,8 +4463,26 @@ export class DeclarativeAdmin {
         sourceTool: entry.tool,
         sourceRevisionId: entry.revisionId,
         requiredScopes: [...(sourceTool?.operation.requiredScopes ?? [])],
+        ...(entry.prefix !== undefined ? { prefix: entry.prefix } : {}),
+        ...(nameOverride !== undefined ? { nameOverride } : {}),
+        ...(entry.description !== undefined
+          ? { descriptionOverride: entry.description }
+          : {}),
+        ...(sourceTool?.description !== undefined
+          ? { sourceDescription: sourceTool.description }
+          : {}),
+        ...(projection !== undefined ? { projection } : {}),
+        ...(cache !== undefined ? { cache } : {}),
+        ...(pinState.activeRevisionId !== undefined
+          ? { activeSourceRevisionId: pinState.activeRevisionId }
+          : {}),
+        ...(pinState.latestRevisionId !== undefined
+          ? { latestSourceRevisionId: pinState.latestRevisionId }
+          : {}),
+        ...(sourceOutdated ? { sourceOutdated: true } : {}),
       };
     });
+    const editableDefinition = toEditableBundleDefinition(definition);
     const status: DeclarativeAdminBundleStatus = active
       ? "active"
       : revisions.some((revision) => revision.status === "disabled")
@@ -2705,6 +4505,8 @@ export class DeclarativeAdmin {
               ),
             ),
           ],
+          maxTools: revisionDefinition?.maxTools ?? DEFAULT_BUNDLE_MAX_TOOLS,
+          definition: toEditableBundleDefinition(revisionDefinition),
           destination: {
             baseUrl: revision.destinationPolicy.baseUrl,
             allowedHosts: [...revision.destinationPolicy.allowedHosts],
@@ -2727,39 +4529,38 @@ export class DeclarativeAdmin {
           revision.status === "candidate" &&
           readBundleProposalMetadata(revision) !== undefined,
       )
-      .map((revision) => ({
-        revisionId: revision.revisionId,
-        createdAt: readBundleProposalMetadata(revision)!.createdAt,
-        status: revision.status,
-        toolCount: revision.tools.length,
-        toolNames: revision.tools.map((tool) => tool.name),
-        sourceRevisionIds: [
-          ...new Set(
-            (readBundleDefinition(revision)?.tools ?? []).map(
-              (entry) => entry.revisionId,
+      .map((revision) => {
+        const proposal = readBundleProposalMetadata(revision)!;
+        const revisionDefinition = readBundleDefinition(revision);
+        return {
+          revisionId: revision.revisionId,
+          createdAt: proposal.createdAt,
+          status: revision.status,
+          toolCount: revision.tools.length,
+          toolNames: revision.tools.map((tool) => tool.name),
+          sourceRevisionIds: [
+            ...new Set(
+              (revisionDefinition?.tools ?? []).map(
+                (entry) => entry.revisionId,
+              ),
             ),
-          ),
-        ],
-        destination: {
-          baseUrl: revision.destinationPolicy.baseUrl,
-          allowedHosts: [...revision.destinationPolicy.allowedHosts],
-        },
-        requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
-        proposedBy: readBundleProposalMetadata(revision)!.proposedBy,
-        ...(readBundleProposalMetadata(revision)!.proposalReason !== undefined
-          ? {
-              proposalReason:
-                readBundleProposalMetadata(revision)!.proposalReason,
-            }
-          : {}),
-        ...(readBundleProposalMetadata(revision)!.estimatedTokenSavings !==
-        undefined
-          ? {
-              estimatedTokenSavings:
-                readBundleProposalMetadata(revision)!.estimatedTokenSavings,
-            }
-          : {}),
-      }));
+          ],
+          maxTools: revisionDefinition?.maxTools ?? DEFAULT_BUNDLE_MAX_TOOLS,
+          definition: toEditableBundleDefinition(revisionDefinition),
+          destination: {
+            baseUrl: revision.destinationPolicy.baseUrl,
+            allowedHosts: [...revision.destinationPolicy.allowedHosts],
+          },
+          requiredScopes: [...(revision.authConfig?.requiredScopes ?? [])],
+          proposedBy: proposal.proposedBy,
+          ...(proposal.proposalReason !== undefined
+            ? { proposalReason: proposal.proposalReason }
+            : {}),
+          ...(proposal.estimatedTokenSavings !== undefined
+            ? { estimatedTokenSavings: proposal.estimatedTokenSavings }
+            : {}),
+        };
+      });
     const statusWithProposal: DeclarativeAdminBundleStatus =
       pendingProposals.length > 0 && !active
         ? "proposal"
@@ -2773,6 +4574,8 @@ export class DeclarativeAdmin {
       status: statusWithProposal,
       ...(active ? { activeRevisionId: active.revisionId } : {}),
       latestRevisionId: latest.revisionId,
+      maxTools: editableDefinition.maxTools,
+      definition: editableDefinition,
       toolCount: tools.length,
       tools,
       destination: {
@@ -2782,6 +4585,283 @@ export class DeclarativeAdmin {
       requiredScopes: [...(representative.authConfig?.requiredScopes ?? [])],
       revisions: revisionSummaries,
       proposals: pendingProposals,
+    };
+  }
+
+  private diffBundleRevisions(
+    tenantId: string,
+    bundleId: string,
+    fromRevisionId?: string,
+    toRevisionId?: string,
+  ): {
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly contractName: string;
+    readonly from: {
+      readonly revisionId: string;
+      readonly status: ContractRevisionStatus;
+      readonly createdAt: number;
+      readonly toolCount: number;
+      readonly definition: DeclarativeAdminBundleDefinition;
+    } | null;
+    readonly to: {
+      readonly revisionId: string;
+      readonly status: ContractRevisionStatus;
+      readonly createdAt: number;
+      readonly toolCount: number;
+      readonly definition: DeclarativeAdminBundleDefinition;
+    };
+    readonly diff: ProposalDiffReport;
+  } {
+    const registry = this.#gateway.getRegistry();
+    const contractName = bundleContractName(bundleId);
+    const revisions = registry.listRevisions(tenantId, contractName);
+    if (revisions.length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_BUNDLE_UNKNOWN",
+        404,
+        `No bundle '${bundleId}' exists for tenant '${tenantId}'`,
+      );
+    }
+    const active = registry.getActiveRevision(tenantId, contractName);
+    const from =
+      fromRevisionId !== undefined
+        ? registry.getRevision(fromRevisionId)
+        : active;
+    if (
+      fromRevisionId !== undefined &&
+      (!from ||
+        from.tenantId !== tenantId ||
+        from.contractName !== contractName)
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${fromRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const to =
+      toRevisionId !== undefined
+        ? registry.getRevision(toRevisionId)
+        : latestByCreatedAt(revisions);
+    if (
+      !to ||
+      (toRevisionId !== undefined &&
+        (to.tenantId !== tenantId || to.contractName !== contractName))
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${toRevisionId ?? ""}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const diff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(from),
+      bundleDiffToolsFromRevision(to),
+      {
+        proposalRevisionId: to.revisionId,
+        activeRevisionId: from?.revisionId,
+        tenantId,
+        bundleId,
+        contractName,
+      },
+    );
+    const summarize = (revision: ContractRevision) => ({
+      revisionId: revision.revisionId,
+      status: revision.status,
+      createdAt: revision.createdAt,
+      toolCount: revision.tools.length,
+      definition: toEditableBundleDefinition(readBundleDefinition(revision)),
+    });
+    return {
+      tenantId,
+      bundleId,
+      contractName,
+      from: from ? summarize(from) : null,
+      to: summarize(to),
+      diff,
+    };
+  }
+
+  private previewBundleChange(
+    tenantId: string,
+    bundleId: string,
+    input: {
+      readonly id: string;
+      readonly tools: readonly BundleToolReference[];
+      readonly maxTools?: number | undefined;
+    },
+  ): {
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly contractName: string;
+    readonly baseRevisionId: string | null;
+    readonly diff: ProposalDiffReport;
+  } {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const registry = this.#gateway.getRegistry();
+    const contractName = bundleContractName(bundleId);
+    let resolved: ResolvedBundleSelection;
+    try {
+      resolved = resolveBundleSelection(registry, {
+        tenantId,
+        id: bundleId,
+        tools: input.tools,
+        ...(input.maxTools !== undefined ? { maxTools: input.maxTools } : {}),
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const baseRevisionId = bundle.activeRevisionId ?? bundle.latestRevisionId;
+    const base = registry.getRevision(baseRevisionId);
+    const diff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(base),
+      bundleDiffToolsFromResolved(resolved),
+      {
+        proposalRevisionId: "pending",
+        activeRevisionId: base?.revisionId,
+        tenantId,
+        bundleId,
+        contractName,
+      },
+    );
+    return {
+      tenantId,
+      bundleId,
+      contractName,
+      baseRevisionId: base?.revisionId ?? null,
+      diff,
+    };
+  }
+
+  private refreshBundleSourcePins(
+    tenantId: string,
+    bundleId: string,
+    revisionId?: string,
+  ): {
+    readonly ok: true;
+    readonly tenantId: string;
+    readonly bundleId: string;
+    readonly baseRevisionId: string;
+    readonly definition: DeclarativeAdminBundleDefinition;
+    readonly changedPins: ReadonlyArray<{
+      readonly contract: string;
+      readonly tool: string;
+      readonly fromRevisionId: string | undefined;
+      readonly toRevisionId: string;
+    }>;
+    readonly preview: DeclarativeAdminBundlePreview;
+    readonly diff: ProposalDiffReport;
+  } {
+    const bundle = this.requireBundle(tenantId, bundleId);
+    const registry = this.#gateway.getRegistry();
+    const contractName = bundleContractName(bundleId);
+    const baseRevisionId =
+      revisionId ?? bundle.activeRevisionId ?? bundle.latestRevisionId;
+    const base = registry.getRevision(baseRevisionId);
+    if (
+      !base ||
+      base.tenantId !== tenantId ||
+      base.contractName !== contractName
+    ) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REVISION_UNKNOWN",
+        404,
+        `Revision '${baseRevisionId}' was not found for bundle '${bundleId}'`,
+      );
+    }
+    const definition = readBundleDefinition(base);
+    if (!definition) {
+      throw new DeclarativeAdminError(
+        "ADMIN_PUBLISH_FAILED",
+        409,
+        `Bundle '${bundleId}' revision '${baseRevisionId}' has no persisted definition`,
+      );
+    }
+    const references = bundleDefinitionToolReferences(definition);
+    const changedPins: Array<{
+      contract: string;
+      tool: string;
+      fromRevisionId: string | undefined;
+      toRevisionId: string;
+    }> = [];
+    const updatedReferences: BundleToolReference[] = [];
+    for (const reference of references) {
+      const sourceRevisions = registry.listRevisions(
+        tenantId,
+        reference.contract,
+      );
+      const sourceRevision =
+        registry.getActiveRevision(tenantId, reference.contract) ??
+        latestByCreatedAt(sourceRevisions);
+      if (!sourceRevision) {
+        throw mapGatewayFailure(
+          new GatewayError(
+            "BUNDLE_SOURCE_MISSING",
+            `Bundle source for contract '${reference.contract}' was not found for tenant '${tenantId}'`,
+          ),
+        );
+      }
+      if (!sourceRevision.tools.some((tool) => tool.name === reference.tool)) {
+        throw mapGatewayFailure(
+          new GatewayError(
+            "BUNDLE_SOURCE_MISSING",
+            `Tool '${reference.tool}' was not found in contract '${reference.contract}' revision '${sourceRevision.revisionId}'`,
+          ),
+        );
+      }
+      if (reference.revisionId !== sourceRevision.revisionId) {
+        changedPins.push({
+          contract: reference.contract,
+          tool: reference.tool,
+          fromRevisionId: reference.revisionId,
+          toRevisionId: sourceRevision.revisionId,
+        });
+      }
+      updatedReferences.push({
+        ...reference,
+        revisionId: sourceRevision.revisionId,
+      });
+    }
+    let resolved: ResolvedBundleSelection;
+    try {
+      resolved = resolveBundleSelection(registry, {
+        tenantId,
+        id: bundleId,
+        tools: updatedReferences,
+        maxTools: definition.maxTools,
+      });
+    } catch (error) {
+      throw mapGatewayFailure(error);
+    }
+    const preview = this.previewBundle(tenantId, {
+      id: bundleId,
+      tools: updatedReferences,
+      maxTools: definition.maxTools,
+    });
+    const diff = computeBundleProposalDiffAndSavings(
+      bundleDiffToolsFromRevision(base),
+      bundleDiffToolsFromResolved(resolved),
+      {
+        proposalRevisionId: "pending",
+        activeRevisionId: base.revisionId,
+        tenantId,
+        bundleId,
+        contractName,
+      },
+    );
+    return {
+      ok: true,
+      tenantId,
+      bundleId,
+      baseRevisionId,
+      definition: toEditableBundleDefinitionFromReferences(
+        updatedReferences,
+        definition.maxTools,
+      ),
+      changedPins,
+      preview,
+      diff,
     };
   }
 
@@ -3208,6 +5288,10 @@ export class DeclarativeAdmin {
             timestamp: this.#now(),
             tenantId: binding.tenantId,
             toolName,
+            contractName: tool.contractName ?? binding.contractName,
+            ...(tool.contractRevision !== undefined
+              ? { contractRevision: tool.contractRevision }
+              : {}),
             durationMs: executionTimeMs,
             isError: true,
             errorCode:
@@ -3285,6 +5369,10 @@ export class DeclarativeAdmin {
           timestamp: this.#now(),
           tenantId: binding.tenantId,
           toolName,
+          contractName: tool.contractName ?? binding.contractName,
+          ...(tool.contractRevision !== undefined
+            ? { contractRevision: tool.contractRevision }
+            : {}),
           durationMs: executionTimeMs,
           isError: false,
           cached: false,
@@ -3602,6 +5690,8 @@ export class DeclarativeAdmin {
     const skipped: DeclarativeAdminRestoreResult["skipped"][number][] = [];
     const failures: DeclarativeAdminRestoreResult["failures"][number][] = [];
 
+    await this.restoreSpecSources({ restored, failures });
+
     for (const binding of this.#bindings.values()) {
       const { tenantId, contractName } = binding;
       let active: StoredDescriptorRevision | undefined;
@@ -3711,7 +5801,302 @@ export class DeclarativeAdmin {
       }
     }
 
+    await this.restoreBundles({ restored, failures });
+
     return { restored, skipped, failures };
+  }
+
+  private async restoreSpecSources(input: {
+    readonly restored: DeclarativeAdminRestoreResult["restored"][number][];
+    readonly failures: DeclarativeAdminRestoreResult["failures"][number][];
+  }): Promise<void> {
+    let sources: readonly StoredSpecSourceMeta[];
+    try {
+      sources = await this.#sourceStore.listSources();
+    } catch (error) {
+      input.failures.push({
+        tenantId: "",
+        contractName: "",
+        revisionId: "",
+        reason: describeFailure(error),
+      });
+      return;
+    }
+    const registry = this.#gateway.getRegistry();
+    for (const source of sources) {
+      const key = bindingKey(source.tenantId, source.contractName);
+      let binding = this.#bindings.get(key);
+      if (binding === undefined) {
+        binding = sourceRecordToBinding(source);
+        this.#bindings.set(key, binding);
+      }
+      for (const storedRevision of source.revisions) {
+        if (registry.getRevision(storedRevision.revisionId) !== undefined) {
+          continue;
+        }
+        let content: string | undefined;
+        try {
+          content = await this.#sourceStore.getRevisionContent(
+            source.tenantId,
+            source.contractName,
+            storedRevision.revisionId,
+          );
+        } catch (error) {
+          input.failures.push({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            revisionId: storedRevision.revisionId,
+            reason: describeFailure(error),
+          });
+          continue;
+        }
+        if (content === undefined) {
+          input.failures.push({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            revisionId: storedRevision.revisionId,
+            reason: "spec_content_missing",
+          });
+          continue;
+        }
+        try {
+          const revision = await this.#gateway.publishContract({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            source: content,
+            strict: storedRevision.strict,
+            destinationPolicy: binding.destinationPolicy,
+            ...(binding.limits === undefined ? {} : { limits: binding.limits }),
+            ...(binding.credentialProvider === undefined
+              ? {}
+              : {
+                  authConfig: {
+                    credentialProvider: binding.credentialProvider,
+                  },
+                }),
+            metadata: {
+              source: "spec_intake",
+              specKind: storedRevision.sourceKind,
+              ...(storedRevision.specUrl === undefined
+                ? {}
+                : { specUrl: storedRevision.specUrl }),
+              strict: storedRevision.strict,
+              specSourceHash: storedRevision.sourceHash,
+              specContractRevision: storedRevision.contractRevision,
+              toolSummaries: storedRevision.tools,
+              diagnostics: storedRevision.diagnostics,
+            },
+            autoActivate: false,
+          });
+          input.restored.push({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            revisionId: storedRevision.revisionId,
+            gatewayRevisionId: revision.revisionId,
+          });
+        } catch (error) {
+          input.failures.push({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            revisionId: storedRevision.revisionId,
+            reason: describeFailure(error),
+          });
+        }
+      }
+
+      const revisionStore = this.#gateway.getRevisionStore();
+      const pointer = revisionStore
+        ? await revisionStore
+            .getActive(source.tenantId, source.contractName)
+            .catch(() => null)
+        : null;
+      const activeRevisionId = pointer?.revisionId ?? source.activeRevisionId;
+      if (
+        activeRevisionId !== undefined &&
+        registry.getRevision(activeRevisionId) !== undefined &&
+        registry.getActiveRevision(source.tenantId, source.contractName)
+          ?.revisionId !== activeRevisionId
+      ) {
+        try {
+          await this.#gateway.activateRevision(
+            source.tenantId,
+            source.contractName,
+            activeRevisionId,
+          );
+          await this.#sourceStore.setActiveRevision(
+            source.tenantId,
+            source.contractName,
+            activeRevisionId,
+          );
+        } catch (error) {
+          input.failures.push({
+            tenantId: source.tenantId,
+            contractName: source.contractName,
+            revisionId: activeRevisionId,
+            reason: describeFailure(error),
+          });
+        }
+      }
+    }
+  }
+
+  private async restoreBundles(input: {
+    readonly restored: DeclarativeAdminRestoreResult["restored"][number][];
+    readonly failures: DeclarativeAdminRestoreResult["failures"][number][];
+  }): Promise<void> {
+    const revisionStore = this.#gateway.getRevisionStore();
+    if (revisionStore === undefined) return;
+    const registry = this.#gateway.getRegistry();
+    const tenants = new Set<string>();
+    for (const binding of this.#bindings.values()) {
+      tenants.add(binding.tenantId);
+    }
+    for (const stored of await this.#sourceStore
+      .listSources()
+      .catch(() => [])) {
+      tenants.add(stored.tenantId);
+    }
+    for (const tenantId of tenants) {
+      let storedRevisions;
+      try {
+        storedRevisions = await revisionStore.listRevisions(tenantId);
+      } catch (error) {
+        input.failures.push({
+          tenantId,
+          contractName: "",
+          revisionId: "",
+          reason: describeFailure(error),
+        });
+        continue;
+      }
+      const bundleRevisions = storedRevisions.filter((revision) =>
+        isBundleContractName(revision.contractName),
+      );
+      const byContract = new Map<
+        string,
+        Array<(typeof bundleRevisions)[number]>
+      >();
+      for (const revision of bundleRevisions) {
+        const list = byContract.get(revision.contractName) ?? [];
+        list.push(revision);
+        byContract.set(revision.contractName, list);
+      }
+      for (const [contractName, revisions] of byContract) {
+        const bundleId = contractName.slice(BUNDLE_CONTRACT_PREFIX.length);
+        const sorted = [...revisions].sort(
+          (a, b) =>
+            a.createdAt - b.createdAt ||
+            a.revisionId.localeCompare(b.revisionId),
+        );
+        for (const storedRevision of sorted) {
+          if (registry.getRevision(storedRevision.revisionId) !== undefined) {
+            continue;
+          }
+          const definition = readBundleDefinition(storedRevision);
+          if (definition === undefined) {
+            input.failures.push({
+              tenantId,
+              contractName,
+              revisionId: storedRevision.revisionId,
+              reason: "bundle_definition_missing",
+            });
+            continue;
+          }
+          const proposal = isRecord(storedRevision.metadata?.proposal)
+            ? storedRevision.metadata?.proposal
+            : undefined;
+          try {
+            const revision = await this.#gateway.publishBundle({
+              tenantId,
+              id: bundleId,
+              tools: bundleDefinitionToolReferences(definition),
+              maxTools: definition.maxTools,
+              autoActivate: false,
+              ...(proposal !== undefined ? { metadata: { proposal } } : {}),
+            });
+            input.restored.push({
+              tenantId,
+              contractName,
+              revisionId: storedRevision.revisionId,
+              gatewayRevisionId: revision.revisionId,
+            });
+          } catch (error) {
+            input.failures.push({
+              tenantId,
+              contractName,
+              revisionId: storedRevision.revisionId,
+              reason: describeFailure(error),
+            });
+          }
+        }
+        const activePointer = await revisionStore
+          .getActive(tenantId, contractName)
+          .catch(() => null);
+        if (
+          activePointer !== null &&
+          registry.getRevision(activePointer.revisionId) !== undefined &&
+          registry.getActiveRevision(tenantId, contractName)?.revisionId !==
+            activePointer.revisionId
+        ) {
+          try {
+            await this.#gateway.activateRevision(
+              tenantId,
+              contractName,
+              activePointer.revisionId,
+            );
+          } catch (error) {
+            input.failures.push({
+              tenantId,
+              contractName,
+              revisionId: activePointer.revisionId,
+              reason: describeFailure(error),
+            });
+          }
+        }
+        for (const storedRevision of sorted) {
+          const local = registry.getRevision(storedRevision.revisionId);
+          if (local === undefined) continue;
+          if (
+            storedRevision.status === "rejected" &&
+            local.status === "candidate"
+          ) {
+            try {
+              await this.#gateway.rejectRevision(
+                tenantId,
+                contractName,
+                storedRevision.revisionId,
+              );
+            } catch {
+              // Rejected status is advisory on restore; keep the candidate.
+            }
+          }
+        }
+        if (
+          activePointer === null &&
+          sorted.some((revision) => revision.status === "disabled")
+        ) {
+          const disabled = [...sorted]
+            .reverse()
+            .find((revision) => revision.status === "disabled");
+          if (disabled !== undefined) {
+            const local = registry.getRevision(disabled.revisionId);
+            if (local !== undefined && local.status === "candidate") {
+              try {
+                await this.#gateway.activateRevision(
+                  tenantId,
+                  contractName,
+                  disabled.revisionId,
+                );
+                await this.#gateway.disableContract(tenantId, contractName);
+              } catch {
+                // Disabled status is advisory on restore; commands above fail
+                // closed if the revision is no longer activatable.
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   private buildTools(
@@ -3964,12 +6349,139 @@ function routeNotFound(request: Request): DeclarativeAdminError {
   );
 }
 
+interface SpecIntakeDestination {
+  readonly baseUrl?: string | undefined;
+  readonly allowedHosts?: readonly string[] | undefined;
+  readonly allowInsecureHttp?: boolean | undefined;
+}
+
 interface SpecIntakeInput {
-  readonly contract: string;
+  readonly contract?: string | undefined;
   readonly kind: "upload" | "content" | "url";
   readonly content: string;
   readonly url: string;
   readonly strict: boolean;
+  readonly activate: boolean;
+  readonly destination?: SpecIntakeDestination | undefined;
+}
+
+function parseOptionalContract(
+  value: unknown,
+  fromMultipart = false,
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (fromMultipart && typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof value !== "string") {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Spec intake 'contract' must be a string",
+    );
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseSpecDestination(
+  record: Record<string, unknown>,
+  fromMultipart = false,
+): SpecIntakeDestination | undefined {
+  const rawBaseUrl = record.baseUrl;
+  const rawAllowedHosts = record.allowedHosts;
+  const rawAllowInsecure = record.allowInsecureHttp;
+  let baseUrl: string | undefined;
+  if (rawBaseUrl !== undefined) {
+    if (typeof rawBaseUrl !== "string" || rawBaseUrl.trim().length === 0) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Spec intake 'baseUrl' must be a non-empty string",
+      );
+    }
+    baseUrl = rawBaseUrl.trim();
+  }
+  let allowedHosts: string[] | undefined;
+  if (rawAllowedHosts !== undefined) {
+    if (fromMultipart && typeof rawAllowedHosts === "string") {
+      allowedHosts = rawAllowedHosts
+        .split(/[\s,]+/)
+        .map((host) => host.trim())
+        .filter((host) => host.length > 0);
+    } else if (Array.isArray(rawAllowedHosts)) {
+      if (
+        rawAllowedHosts.some(
+          (host) => typeof host !== "string" || host.trim().length === 0,
+        )
+      ) {
+        throw new DeclarativeAdminError(
+          "ADMIN_REQUEST_INVALID",
+          400,
+          "Spec intake 'allowedHosts' must be an array of non-empty strings",
+        );
+      }
+      allowedHosts = rawAllowedHosts.map((host) => host.trim());
+    } else {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Spec intake 'allowedHosts' must be an array of non-empty strings",
+      );
+    }
+  }
+  let allowInsecureHttp: boolean | undefined;
+  if (rawAllowInsecure !== undefined) {
+    if (typeof rawAllowInsecure === "boolean") {
+      allowInsecureHttp = rawAllowInsecure;
+    } else if (
+      fromMultipart &&
+      (rawAllowInsecure === "true" || rawAllowInsecure === "false")
+    ) {
+      allowInsecureHttp = rawAllowInsecure === "true";
+    } else {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Spec intake 'allowInsecureHttp' must be a boolean",
+      );
+    }
+  }
+  if (baseUrl === undefined) {
+    if (allowedHosts !== undefined || allowInsecureHttp !== undefined) {
+      throw new DeclarativeAdminError(
+        "ADMIN_REQUEST_INVALID",
+        400,
+        "Spec intake destination fields require 'baseUrl'",
+      );
+    }
+    return undefined;
+  }
+  return {
+    baseUrl,
+    ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+    ...(allowInsecureHttp !== undefined ? { allowInsecureHttp } : {}),
+  };
+}
+
+function parseBooleanFlag(
+  value: unknown,
+  name: string,
+  fromMultipart = false,
+  defaultValue = false,
+): boolean {
+  if (value === undefined) return defaultValue;
+  if (typeof value === "boolean") return value;
+  if (fromMultipart && typeof value === "string") {
+    if (value === "true") return true;
+    if (value === "false") return false;
+  }
+  throw new DeclarativeAdminError(
+    "ADMIN_REQUEST_INVALID",
+    400,
+    `'${name}' must be a boolean`,
+  );
 }
 
 async function readSpecIntakeInput(
@@ -3995,14 +6507,10 @@ async function readSpecIntakeInput(
       );
     }
     const record = body as Record<string, unknown>;
-    if (typeof record.contract !== "string" || record.contract.length === 0) {
-      throw new DeclarativeAdminError(
-        "ADMIN_REQUEST_INVALID",
-        400,
-        "Spec intake requires a non-empty 'contract'",
-      );
-    }
+    const contract = parseOptionalContract(record.contract);
     const strict = parseStrictFlag(record.strict);
+    const activate = parseBooleanFlag(record.activate, "activate");
+    const destination = parseSpecDestination(record);
     const hasContent = record.content !== undefined;
     const hasUrl = record.url !== undefined;
     if (hasContent === hasUrl) {
@@ -4021,11 +6529,13 @@ async function readSpecIntakeInput(
         );
       }
       return {
-        contract: record.contract,
+        ...(contract !== undefined ? { contract } : {}),
         kind: "content",
         content: record.content,
         url: "",
         strict,
+        activate,
+        ...(destination !== undefined ? { destination } : {}),
       };
     }
     if (typeof record.url !== "string" || record.url.length === 0) {
@@ -4036,11 +6546,13 @@ async function readSpecIntakeInput(
       );
     }
     return {
-      contract: record.contract,
+      ...(contract !== undefined ? { contract } : {}),
       kind: "url",
       content: "",
       url: record.url,
       strict,
+      activate,
+      ...(destination !== undefined ? { destination } : {}),
     };
   }
 
@@ -4060,17 +6572,24 @@ async function readSpecIntakeInput(
         "Request body must be valid multipart/form-data",
       );
     }
-    const contract = form.get("contract");
-    if (typeof contract !== "string" || contract.length === 0) {
-      throw new DeclarativeAdminError(
-        "ADMIN_REQUEST_INVALID",
-        400,
-        "Spec intake requires a non-empty 'contract'",
-      );
-    }
+    const contract = parseOptionalContract(form.get("contract"), true);
     const strictRaw = form.get("strict");
     const strict = parseStrictFlag(
       typeof strictRaw === "string" ? strictRaw : undefined,
+      true,
+    );
+    const activateRaw = form.get("activate");
+    const activate = parseBooleanFlag(
+      typeof activateRaw === "string" ? activateRaw : undefined,
+      "activate",
+      true,
+    );
+    const destination = parseSpecDestination(
+      {
+        baseUrl: form.get("baseUrl") ?? undefined,
+        allowedHosts: form.get("allowedHosts") ?? undefined,
+        allowInsecureHttp: form.get("allowInsecureHttp") ?? undefined,
+      },
       true,
     );
     const file = form.get("file");
@@ -4090,20 +6609,24 @@ async function readSpecIntakeInput(
     }
     if (typeof urlField === "string" && urlField.length > 0) {
       return {
-        contract,
+        ...(contract !== undefined ? { contract } : {}),
         kind: "url",
         content: "",
         url: urlField,
         strict,
+        activate,
+        ...(destination !== undefined ? { destination } : {}),
       };
     }
     if (typeof contentField === "string" && contentField.length > 0) {
       return {
-        contract,
+        ...(contract !== undefined ? { contract } : {}),
         kind: "content",
         content: contentField,
         url: "",
         strict,
+        activate,
+        ...(destination !== undefined ? { destination } : {}),
       };
     }
     if (file === null || typeof file === "string") {
@@ -4121,11 +6644,13 @@ async function readSpecIntakeInput(
       );
     }
     return {
-      contract,
+      ...(contract !== undefined ? { contract } : {}),
       kind: "upload",
       content: await file.text(),
       url: "",
       strict,
+      activate,
+      ...(destination !== undefined ? { destination } : {}),
     };
   }
 
@@ -4134,6 +6659,92 @@ async function readSpecIntakeInput(
     415,
     "Content-Type must be application/json or multipart/form-data",
   );
+}
+
+function sourceRecordToBinding(
+  record: StoredSpecSourceMeta,
+): DeclarativeAdminContractBinding {
+  return {
+    tenantId: record.tenantId,
+    contractName: record.contractName,
+    destinationPolicy: {
+      baseUrl: record.destinationPolicy.baseUrl,
+      allowedHosts: [...record.destinationPolicy.allowedHosts],
+      ...(record.destinationPolicy.allowInsecureHttp !== undefined
+        ? { allowInsecureHttp: record.destinationPolicy.allowInsecureHttp }
+        : {}),
+    },
+    ...(record.limits !== undefined ? { limits: { ...record.limits } } : {}),
+  };
+}
+
+function buildSpecDestinationPolicy(
+  destination: SpecIntakeDestination,
+): ContractDestinationPolicy {
+  const baseUrl = destination.baseUrl;
+  if (baseUrl === undefined || baseUrl.trim().length === 0) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Spec intake 'baseUrl' must be a non-empty string",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Spec intake 'baseUrl' must be a valid absolute URL",
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Spec intake 'baseUrl' must use http or https",
+    );
+  }
+  const allowInsecureHttp = destination.allowInsecureHttp === true;
+  if (parsed.protocol === "http:" && !allowInsecureHttp) {
+    throw new DeclarativeAdminError(
+      "ADMIN_REQUEST_INVALID",
+      400,
+      "Spec intake 'baseUrl' with http requires 'allowInsecureHttp: true'",
+    );
+  }
+  const baseHost = normalizeAllowedHost(parsed.hostname);
+  const hosts = [
+    baseHost,
+    ...(destination.allowedHosts ?? []).map((host) =>
+      normalizeAllowedHost(host),
+    ),
+  ];
+  return {
+    baseUrl,
+    allowedHosts: [...new Set(hosts)],
+    ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
+  };
+}
+
+function deriveContractNameFromSpec(content: string): string {
+  let title: string | undefined;
+  try {
+    const parsed = JSON.parse(content) as { info?: { title?: unknown } };
+    if (typeof parsed?.info?.title === "string") {
+      title = parsed.info.title;
+    }
+  } catch {
+    const match = content.match(/^\s*title:\s*["']?([^"'\n#]+)/m);
+    if (match?.[1] !== undefined) title = match[1];
+  }
+  const slug = (title ?? "api")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug.length > 0 ? slug : "api";
 }
 
 function parseStrictFlag(value: unknown, fromMultipart = false): boolean {
@@ -4508,6 +7119,68 @@ function readBundleProposalMetadata(
   };
 }
 
+function toEditableBundleDefinitionFromReferences(
+  references: readonly BundleToolReference[],
+  maxTools: number,
+): DeclarativeAdminBundleDefinition {
+  return {
+    maxTools,
+    tools: references.map((reference) => ({
+      contract: reference.contract,
+      tool: reference.tool,
+      revisionId: reference.revisionId ?? "",
+      ...(reference.name !== undefined ? { name: reference.name } : {}),
+      ...(reference.prefix !== undefined ? { prefix: reference.prefix } : {}),
+      ...(reference.description !== undefined
+        ? { description: reference.description }
+        : {}),
+      ...(reference.projection !== undefined
+        ? { projection: reference.projection }
+        : {}),
+      ...(reference.cache !== undefined ? { cache: reference.cache } : {}),
+    })),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function latestByCreatedAt<T extends { readonly createdAt: number }>(
+  items: readonly T[],
+): T | undefined {
+  let latest: T | undefined;
+  for (const item of items) {
+    if (latest === undefined || item.createdAt >= latest.createdAt) {
+      latest = item;
+    }
+  }
+  return latest;
+}
+
+function toEditableBundleDefinition(
+  definition: BundleDefinition | undefined,
+): DeclarativeAdminBundleDefinition {
+  const maxTools = definition?.maxTools ?? DEFAULT_BUNDLE_MAX_TOOLS;
+  const tools: DeclarativeAdminBundleDefinitionTool[] = definition
+    ? bundleDefinitionToolReferences(definition).map((reference) => ({
+        contract: reference.contract,
+        tool: reference.tool,
+        revisionId: reference.revisionId ?? "",
+        ...(reference.name !== undefined ? { name: reference.name } : {}),
+        ...(reference.prefix !== undefined ? { prefix: reference.prefix } : {}),
+        ...(reference.description !== undefined
+          ? { description: reference.description }
+          : {}),
+        ...(reference.projection !== undefined
+          ? { projection: reference.projection }
+          : {}),
+        ...(reference.cache !== undefined ? { cache: reference.cache } : {}),
+      }))
+    : [];
+  return { maxTools, tools };
+}
+
 function bundleDiffToolsFromRevision(
   revision: ContractRevision | undefined,
 ): BundleDiffTool[] {
@@ -4649,6 +7322,75 @@ function readToolOperationMeta(
     if (typeof path === "string") set(name, undefined, path);
   }
   return result;
+}
+
+function readOperationMethod(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  toolName: string,
+): string | undefined {
+  return readToolOperationMeta(metadata).get(toolName)?.method;
+}
+
+function editableToolVisibleName(
+  tool: DeclarativeAdminBundleDefinitionTool,
+): string {
+  const base = tool.name ?? tool.tool;
+  return tool.prefix !== undefined ? `${tool.prefix}__${base}` : base;
+}
+
+function editableToolToReference(
+  tool: DeclarativeAdminBundleDefinitionTool,
+): BundleToolReference {
+  return {
+    contract: tool.contract,
+    tool: tool.tool,
+    revisionId: tool.revisionId,
+    ...(tool.name !== undefined ? { name: tool.name } : {}),
+    ...(tool.prefix !== undefined ? { prefix: tool.prefix } : {}),
+    ...(tool.description !== undefined
+      ? { description: tool.description }
+      : {}),
+    ...(tool.projection !== undefined ? { projection: tool.projection } : {}),
+    ...(tool.cache !== undefined ? { cache: tool.cache } : {}),
+  };
+}
+
+function applyBundleSuggestions(
+  definition: DeclarativeAdminBundleDefinition,
+  suggestions: readonly DeclarativeAdminBundleSuggestion[],
+): DeclarativeAdminBundleDefinition {
+  let tools = definition.tools.map((tool) => ({ ...tool }));
+  const unused = new Set(
+    suggestions
+      .filter((suggestion) => suggestion.kind === "remove_unused_tool")
+      .map((suggestion) => suggestion.toolName),
+  );
+  if (unused.size > 0) {
+    const remaining = tools.filter(
+      (tool) => !unused.has(editableToolVisibleName(tool)),
+    );
+    if (remaining.length > 0) {
+      tools = remaining;
+    }
+  }
+  for (const suggestion of suggestions) {
+    const apply = suggestion.apply;
+    if (apply === undefined) continue;
+    const index = tools.findIndex(
+      (tool) => editableToolVisibleName(tool) === suggestion.toolName,
+    );
+    if (index < 0) continue;
+    const current = tools[index]!;
+    if (apply.action === "set_projection") {
+      tools[index] = { ...current, projection: apply.projection };
+    } else if (apply.action === "set_cache") {
+      tools[index] = {
+        ...current,
+        cache: { ttlSeconds: apply.ttlSeconds },
+      };
+    }
+  }
+  return { maxTools: definition.maxTools, tools };
 }
 
 function readBundlePublishInput(body: unknown): {

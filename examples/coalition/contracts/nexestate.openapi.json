@@ -1,0 +1,547 @@
+{
+  "components": {
+    "schemas": {
+      "CreateLeaseDto": {
+        "properties": {
+          "billingFrequency": {
+            "enum": ["monthly", "quarterly", "annual"],
+            "type": "string"
+          },
+          "billingTiming": {
+            "enum": ["prepaid", "postpaid"],
+            "type": "string"
+          },
+          "depositPaidPaise": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "dueDay": {
+            "maximum": 31,
+            "minimum": 1,
+            "type": "number"
+          },
+          "endDate": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          },
+          "escalationPercentBps": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "gracePeriodDays": {
+            "maximum": 90,
+            "minimum": 0,
+            "type": "number"
+          },
+          "gstRateBps": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "leaseNumber": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "leaseType": {
+            "enum": ["residential", "commercial"],
+            "type": "string"
+          },
+          "monthlyRentPaise": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "notes": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "sacCode": {
+            "maxLength": 16,
+            "type": "string"
+          },
+          "securityDepositPaise": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "spaceAllocations": {
+            "items": {
+              "$ref": "#/components/schemas/LeaseSpaceAllocationDto"
+            },
+            "type": "array"
+          },
+          "spaceIds": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "startDate": {
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["draft", "active"],
+            "type": "string"
+          },
+          "taxInclusive": {
+            "type": "boolean"
+          },
+          "tdsRateBps": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "tenantId": {
+            "type": "string"
+          }
+        },
+        "required": ["tenantId", "spaceIds", "startDate", "monthlyRentPaise"],
+        "type": "object"
+      },
+      "CreateMaintenanceTicketDto": {
+        "properties": {
+          "businessId": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "plumbing",
+              "electrical",
+              "hvac",
+              "carpentry",
+              "cleaning",
+              "appliance",
+              "security",
+              "painting",
+              "pest_control",
+              "general"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "dormBedId": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "estimatedCostPaise": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "lodgeRoomId": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "markCleanOnResolve": {
+            "type": "boolean"
+          },
+          "priority": {
+            "enum": ["low", "medium", "high", "urgent"],
+            "type": "string"
+          },
+          "propertyId": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "spaceId": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "vendorName": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "vendorPhone": {
+            "maxLength": 32,
+            "type": "string"
+          }
+        },
+        "required": ["title"],
+        "type": "object"
+      },
+      "LeaseSpaceAllocationDto": {
+        "properties": {
+          "allocatedRentPaise": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "spaceId": {
+            "type": "string"
+          }
+        },
+        "required": ["spaceId"],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "organization-id": {
+        "in": "header",
+        "name": "x-organization-id",
+        "type": "apiKey"
+      },
+      "two-factor-grant": {
+        "in": "header",
+        "name": "x-2fa-token",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "contact": {},
+    "description": "Nexestate property, workspace, hospitality, inventory, POS, and finance API.",
+    "title": "Nexestate API",
+    "version": "1.0"
+  },
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/v1/dormitory/summary": {
+      "get": {
+        "operationId": "DormitoryController_getSummary_v1",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "Get dormitory operations summary",
+        "tags": ["Dormitory"]
+      }
+    },
+    "/api/v1/inventory/{businessId}/low-stock": {
+      "get": {
+        "operationId": "InventoryController_getLowStockProducts_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "businessId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "Get low-stock inventory summary",
+        "tags": ["Inventory"]
+      }
+    },
+    "/api/v1/inventory/{businessId}/products": {
+      "get": {
+        "operationId": "InventoryController_getProducts_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "businessId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "barcode",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "List inventory products",
+        "tags": ["Inventory"]
+      }
+    },
+    "/api/v1/leases": {
+      "get": {
+        "operationId": "LeasesController_findAll_v1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "draft",
+                "active",
+                "expired",
+                "terminated",
+                "renewed",
+                "void"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenantId",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "spaceId",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expiringWithinDays",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeVoid",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "List leases",
+        "tags": ["Leases"]
+      },
+      "post": {
+        "operationId": "LeasesController_create_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLeaseDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 201 response"
+          }
+        },
+        "summary": "Create a lease draft",
+        "tags": ["Leases"]
+      }
+    },
+    "/api/v1/lodge/summary": {
+      "get": {
+        "operationId": "LodgeController_getSummary_v1",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "Get lodge operations summary",
+        "tags": ["Lodge"]
+      }
+    },
+    "/api/v1/maintenance-tickets": {
+      "post": {
+        "operationId": "MaintenanceController_create_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMaintenanceTicketDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 201 response"
+          }
+        },
+        "summary": "Create a maintenance ticket",
+        "tags": ["Maintenance"]
+      }
+    },
+    "/api/v1/pos/{businessId}/daily-summary": {
+      "get": {
+        "operationId": "PosController_getDailySummary_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "businessId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "Get cafe/POS daily summary",
+        "tags": ["Pos"]
+      }
+    },
+    "/api/v1/rent/summary": {
+      "get": {
+        "operationId": "RentController_getSummary_v1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "upcomingDays",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "HTTP 200 response"
+          }
+        },
+        "summary": "Get rent arrears summary",
+        "tags": ["Rent"]
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://nexestate.example.com"
+    }
+  ]
+}

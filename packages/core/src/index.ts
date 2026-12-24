@@ -107,10 +107,21 @@ export interface ResultProjector {
   project(request: ResultProjectionRequest): unknown;
 }
 
+/**
+ * Standard MCP tool annotations derived from the tool's HTTP semantics or
+ * declared explicitly by a tool author.
+ */
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+}
+
 export interface ToolDefinition<TInput = unknown, TOutput = unknown> {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  annotations?: ToolAnnotations;
   operation: OperationPolicy;
   /**
    * Immutable contract revision this tool was compiled from. Required when
@@ -118,6 +129,8 @@ export interface ToolDefinition<TInput = unknown, TOutput = unknown> {
    * entries.
    */
   contractRevision?: string;
+  /** Contract that owns this tool (source contract or `bundle:<id>`). */
+  contractName?: string;
   /** Opt-in caching for an idempotent read operation. Omit for mutations. */
   cache?: ToolCachePolicy;
   /**
@@ -151,6 +164,8 @@ export type RuntimeEvent = {
   toolName: string;
   outcome: "success" | "error" | "rate_limited";
   errorCode?: RuntimeErrorCode;
+  contractName?: string;
+  contractRevision?: string;
   /**
    * Cache lookup result for a cache-eligible tool when the runtime has a cache.
    * Absent for tools that are not cache-eligible. `bypass` means no lookup
@@ -251,6 +266,7 @@ export interface ToolTracer {
     toolName: string,
     context: ToolContext,
     contractRevision?: string | undefined,
+    contractName?: string | undefined,
   ): ToolSpan | unknown;
   endToolSpan(
     span: ToolSpan | unknown,
@@ -284,6 +300,7 @@ export interface LogCorrelationContext {
   tenantId?: string | undefined;
   principalId?: string | undefined;
   toolName?: string | undefined;
+  contractName?: string | undefined;
   contractRevision?: string | undefined;
   [key: string]: unknown;
 }
@@ -353,6 +370,7 @@ export interface ToolRuntime {
     name: string;
     description: string;
     inputSchema: JsonSchema;
+    annotations?: ToolAnnotations;
   }>;
   callTool(
     name: string,
@@ -692,11 +710,18 @@ export class InMemoryToolRuntime implements ToolRuntime {
     name: string;
     description: string;
     inputSchema: JsonSchema;
+    annotations?: ToolAnnotations;
   }> {
-    const summarize = ({ name, description, inputSchema }: ToolDefinition) => ({
+    const summarize = ({
       name,
       description,
       inputSchema,
+      annotations,
+    }: ToolDefinition) => ({
+      name,
+      description,
+      inputSchema,
+      ...(annotations === undefined ? {} : { annotations: { ...annotations } }),
     });
     if (this.tenantMode === "single-tenant") {
       // Single-tenant listings stay unfiltered: every registered tool belongs
@@ -747,6 +772,7 @@ export class InMemoryToolRuntime implements ToolRuntime {
     let rateLimitDenied = false;
     let rateLimitAcquired = false;
     let toolRevision: string | undefined;
+    let toolContractName: string | undefined;
     let caughtError: unknown;
     let span: unknown;
     // Unknown and cross-tenant tools are the same observable miss in
@@ -764,13 +790,22 @@ export class InMemoryToolRuntime implements ToolRuntime {
         unresolved = true;
       });
       toolRevision = tool.contractRevision;
+      toolContractName = tool.contractName;
       if (this.options.tracer && !unresolved && activeContext) {
         try {
-          span = this.options.tracer.startToolSpan(
-            name,
-            activeContext,
-            toolRevision,
-          );
+          span =
+            toolContractName !== undefined
+              ? this.options.tracer.startToolSpan(
+                  name,
+                  activeContext,
+                  toolRevision,
+                  toolContractName,
+                )
+              : this.options.tracer.startToolSpan(
+                  name,
+                  activeContext,
+                  toolRevision,
+                );
         } catch {
           // Tracer failures must not alter tool execution
         }
@@ -1006,6 +1041,7 @@ export class InMemoryToolRuntime implements ToolRuntime {
           tenantId: context?.tenantId ?? "unknown",
           principalId: context?.principal?.id,
           toolName: name,
+          ...(toolContractName ? { contractName: toolContractName } : {}),
           ...(toolRevision ? { contractRevision: toolRevision } : {}),
           durationMs,
           outcome,
@@ -1065,6 +1101,8 @@ export class InMemoryToolRuntime implements ToolRuntime {
           tenantId: context?.tenantId ?? "unknown",
           toolName: name,
           outcome,
+          ...(toolContractName ? { contractName: toolContractName } : {}),
+          ...(toolRevision ? { contractRevision: toolRevision } : {}),
           ...(errorCode ? { errorCode } : {}),
           ...(cacheOutcome ? { cacheOutcome } : {}),
           ...(tokenUsage ? { tokenUsage } : {}),

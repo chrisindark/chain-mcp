@@ -61,6 +61,11 @@ function storedRevision(
         name: "getPet",
         description: "Get a pet",
         inputSchema: { type: "object" },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+        },
       },
     ],
     destinationPolicy: {

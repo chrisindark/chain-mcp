@@ -287,11 +287,11 @@ vercel link --yes --project <project-name>
 vercel deploy --prod --yes
 ```
 
-Git-triggered builds are restricted to `master`: `git.deploymentEnabled` in
-`vercel.json` disables automatic deployments for every other branch (`*` and
-`**` together cover simple and slash-named branches), so pushes to `staging` or
-to feature branches create neither a preview nor a production deployment. Two
-caveats apply. Vercel only honours the setting when the project is connected to
+Git-triggered builds are restricted to `master` (production) and `staging`
+(preview): `git.deploymentEnabled` in `vercel.json` disables automatic
+deployments for every other branch (`*` and `**` together cover simple and
+slash-named branches), so feature branches create neither a preview nor a
+production deployment. Two caveats apply. Vercel only honours the setting when the project is connected to
 the repository, and CLI deployments ignore it because they upload a directory
 rather than a commit. The project's Production Branch must also be `master` in
 Vercel's settings; while it points at another branch, merges to that branch keep

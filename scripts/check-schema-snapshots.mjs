@@ -42,7 +42,7 @@ export async function generateDeclarationsSnapshot() {
   const { createJsonNavigationTools, ResultHandleRegistry } = await import(
     resolve(ROOT, "packages/json-navigation/dist/index.js")
   );
-  const { compileOpenApi } = await import(
+  const { compileOpenApi, deriveToolAnnotations } = await import(
     resolve(ROOT, "packages/compiler/dist/index.js")
   );
   const { parseDeclarativeToolDescriptor } = await import(
@@ -74,6 +74,7 @@ export async function generateDeclarationsSnapshot() {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
+      annotations: deriveToolAnnotations(tool.method),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -114,6 +115,7 @@ export async function generateDeclarationsSnapshot() {
       name: declarativeParsed.operation.name,
       description: declarativeParsed.operation.description,
       inputSchema: declarativeParsed.operation.inputSchema,
+      annotations: deriveToolAnnotations(declarativeParsed.operation.method),
     },
   ];
 
@@ -210,6 +212,16 @@ export function diffSnapshots(actual, expected) {
           message: `Input schema signature changed for tool '${a.name}'`,
           actual: a.inputSchema,
           expected: e.inputSchema,
+        });
+      }
+      const aAnnotations = JSON.stringify(a.annotations ?? null);
+      const eAnnotations = JSON.stringify(e.annotations ?? null);
+      if (aAnnotations !== eAnnotations) {
+        diffs.push({
+          path: `tools.${category}.${a.name}.annotations`,
+          message: `Tool annotations changed for tool '${a.name}'`,
+          actual: a.annotations,
+          expected: e.annotations,
         });
       }
     }

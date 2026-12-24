@@ -64,6 +64,35 @@ test("repo snapshot file exists and passes verification", () => {
   assert.match(result.stdout, /All MCP tool declarations.*match snapshot/);
 });
 
+test("repo snapshot includes derived HTTP tool annotations", () => {
+  const snapshot = JSON.parse(readFileSync(REPO_SNAPSHOT, "utf8"));
+  const getItem = snapshot.tools.compiled_petstore.find(
+    (tool) => tool.name === "getItem",
+  );
+  const createItem = snapshot.tools.compiled_petstore.find(
+    (tool) => tool.name === "createItem",
+  );
+  const getUser = snapshot.tools.declarative_http.find(
+    (tool) => tool.name === "get_user",
+  );
+
+  assert.deepEqual(getItem?.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  });
+  assert.deepEqual(createItem?.annotations, {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+  });
+  assert.deepEqual(getUser?.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  });
+});
+
 test("repo snapshot check supports --json flag", () => {
   const result = run(["--json"]);
   assert.equal(result.status, 0);
@@ -92,6 +121,23 @@ test("detects schema drift when snapshot contains modified tool schema", () => {
       /MCP tool declarations or schemas have drifted/,
     );
     assert.match(result.stderr, /Tampered description/);
+  });
+});
+
+test("detects annotation drift when snapshot contains modified tool annotations", () => {
+  withTempDir((tempDir) => {
+    const tempSnapshot = join(tempDir, "annotations.snapshot.json");
+    const original = JSON.parse(readFileSync(REPO_SNAPSHOT, "utf8"));
+    const modified = JSON.parse(JSON.stringify(original));
+    modified.tools.compiled_petstore.find(
+      (tool) => tool.name === "getItem",
+    ).annotations.readOnlyHint = false;
+
+    writeFileSync(tempSnapshot, JSON.stringify(modified, null, 2), "utf8");
+
+    const result = run(["--snapshot", tempSnapshot]);
+    assert.equal(result.status, 1, "Should fail when annotations drift");
+    assert.match(result.stderr, /Tool annotations changed for tool 'getItem'/);
   });
 });
 

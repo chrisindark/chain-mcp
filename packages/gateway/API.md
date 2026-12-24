@@ -114,6 +114,7 @@ export interface ToolSummary {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonSchema;
+  readonly annotations?: ToolAnnotations;
 }
 
 /** Serializable revision record; never contains handlers or credentials. */

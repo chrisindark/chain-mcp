@@ -101,6 +101,48 @@ describe("generateClientExportSnippets", () => {
     );
   });
 
+  it("generates streamable HTTP bundle snippets with bearer env instructions", async () => {
+    const result = await generateClientExportSnippets({
+      serverName: "bundle-core",
+      transport: "http",
+      remoteUrl: "http://127.0.0.1:3341/mcp/tenant-a/core",
+      tokenEnv: true,
+    });
+
+    expect(result.transport).toBe("http");
+    expect(result.snippets.cursor.json).toEqual({
+      mcpServers: {
+        "bundle-core": {
+          url: "http://127.0.0.1:3341/mcp/tenant-a/core",
+          headers: {
+            Authorization: "Bearer ${env:CHAINMCP_TOKEN}",
+          },
+        },
+      },
+    });
+    expect(result.snippets.claudeDesktop.json).toEqual({
+      mcpServers: {
+        "bundle-core": {
+          command: "npx",
+          args: [
+            "-y",
+            "mcp-remote",
+            "http://127.0.0.1:3341/mcp/tenant-a/core",
+            "--header",
+            "Authorization: Bearer ${CHAINMCP_TOKEN}",
+          ],
+          env: { CHAINMCP_TOKEN: "${CHAINMCP_TOKEN}" },
+        },
+      },
+    });
+    expect(result.snippets.claudeCode.snippet).toBe(
+      'claude mcp add --transport http bundle-core "http://127.0.0.1:3341/mcp/tenant-a/core" --header "Authorization: Bearer ${CHAINMCP_TOKEN}"',
+    );
+    expect(result.envInstructions.map((item) => item.variable)).toContain(
+      "CHAINMCP_TOKEN",
+    );
+  });
+
   it("redacts literal credentials and enforces zero secret leakage", async () => {
     const rawConfigWithSecrets = {
       upstream: {

@@ -93,6 +93,22 @@ const POSTGRES_MIGRATIONS: readonly PostgresSchemaMigration[] = [
         ON chainmcp_telemetry (tenant_id, timestamp DESC);
     `,
   },
+  {
+    version: 2,
+    name: "telemetry-contract-attribution",
+    sql: `
+      ALTER TABLE chainmcp_telemetry
+        ADD COLUMN IF NOT EXISTS contract_name text;
+      ALTER TABLE chainmcp_telemetry
+        ADD COLUMN IF NOT EXISTS contract_revision text;
+      ALTER TABLE chainmcp_telemetry
+        ADD COLUMN IF NOT EXISTS bundle_id text;
+      CREATE INDEX IF NOT EXISTS chainmcp_telemetry_contract_idx
+        ON chainmcp_telemetry (contract_name, contract_revision, timestamp DESC);
+      CREATE INDEX IF NOT EXISTS chainmcp_telemetry_bundle_timestamp_idx
+        ON chainmcp_telemetry (bundle_id, timestamp DESC);
+    `,
+  },
 ];
 
 function migrationChecksum(migration: PostgresSchemaMigration): string {

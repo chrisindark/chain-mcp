@@ -11,6 +11,7 @@ import {
   OpenTelemetryMetricsSink,
   ToolTracer,
   RollingAnalyticsAggregator,
+  TelemetryRecordingSink,
   REDACTED_MARKER,
   EXCLUDED_BODY_MARKER,
 } from "../src/index.js";
@@ -336,6 +337,59 @@ describe("Analytics & Logging", () => {
     });
   });
 
+  describe("TelemetryRecordingSink", () => {
+    it("records attributed runtime events once without payload data", async () => {
+      const pushed: unknown[] = [];
+      const sink = new TelemetryRecordingSink({
+        ringBuffer: {
+          push: async (event: unknown) => {
+            pushed.push(event);
+          },
+        } as never,
+        idFactory: () => "tel-test-1",
+      });
+      sink.record({
+        name: "tool_invocation",
+        timestamp: 1_000,
+        durationMs: 25,
+        tenantId: "tenant-a",
+        toolName: "orders__listOrders",
+        outcome: "success",
+        contractName: "bundle:core",
+        contractRevision: "rev-bundle-1",
+        cacheOutcome: "hit",
+        tokenUsage: {
+          count: 42,
+          measurement: "estimate",
+          tokenizer: "approx",
+          payloadBytes: 120,
+        },
+      });
+      await Promise.resolve();
+      expect(pushed).toEqual([
+        {
+          id: "tel-test-1",
+          timestamp: 1_000,
+          tenantId: "tenant-a",
+          toolName: "orders__listOrders",
+          contractName: "bundle:core",
+          contractRevision: "rev-bundle-1",
+          bundleId: "core",
+          durationMs: 25,
+          isError: false,
+          cached: true,
+          tokenCount: 42,
+          metadata: {
+            tokenMeasurement: "estimate",
+            tokenizer: "approx",
+            payloadBytes: 120,
+            cacheOutcome: "hit",
+          },
+        },
+      ]);
+    });
+  });
+
   describe("OpenTelemetryMetricsSink", () => {
     it("records tool invocation metrics safely", () => {
       const otelSink = new OpenTelemetryMetricsSink();
@@ -432,7 +486,7 @@ describe("Analytics & Logging", () => {
         principal: { id: "p-1", scopes: ["read"] },
       };
 
-      const span = tracer.startToolSpan("my_tool", ctx, "rev-1");
+      const span = tracer.startToolSpan("my_tool", ctx, "rev-1", "bundle:core");
       expect(span).toBeDefined();
       expect(recorded).toHaveLength(1);
       expect(recorded[0]?.name).toBe("tool.my_tool");
@@ -442,6 +496,7 @@ describe("Analytics & Logging", () => {
         "tenant.id": "t-1",
         "principal.id": "p-1",
         "mcp.request_id": "r-1",
+        "contract.name": "bundle:core",
         "contract.revision": "rev-1",
       });
 

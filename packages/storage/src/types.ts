@@ -102,6 +102,9 @@ export interface TelemetryEvent {
   timestamp: number;
   tenantId?: string | undefined;
   toolName?: string | undefined;
+  contractName?: string | undefined;
+  contractRevision?: string | undefined;
+  bundleId?: string | undefined;
   durationMs?: number | undefined;
   isError?: boolean | undefined;
   errorCode?: string | undefined;
@@ -118,6 +121,9 @@ export interface TelemetryRingBufferOptions {
 export interface TelemetryQueryOptions {
   tenantId?: string | undefined;
   toolName?: string | undefined;
+  contractName?: string | undefined;
+  contractRevision?: string | undefined;
+  bundleId?: string | undefined;
   since?: number | undefined;
   until?: number | undefined;
   limit?: number | undefined;

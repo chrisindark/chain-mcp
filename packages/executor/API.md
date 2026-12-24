@@ -2,7 +2,7 @@
 
 ## `@chainmcp/executor`
 
-`@chainmcp/executor` turns a compiled operation into a runnable `ToolDefinition` with bounded Node HTTP/HTTPS I/O. Outbound requests are protected by SSRF-guarding destination policies, DNS pinning, header/body caps, and response schema validation.
+`@chainmcp/executor` turns a compiled operation into a runnable `ToolDefinition` with bounded Node HTTP/HTTPS I/O. Generated tools carry standard MCP `annotations` derived from the operation's HTTP method. Outbound requests are protected by SSRF-guarding destination policies, DNS pinning, header/body caps, and response schema validation.
 
 ```ts
 export interface UpstreamExecutorOptions {

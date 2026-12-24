@@ -147,6 +147,19 @@ function processSpan(
           ? spanAttrs["enduser.id"]
           : undefined;
 
+  const contractName =
+    typeof spanAttrs["contract.name"] === "string"
+      ? spanAttrs["contract.name"]
+      : typeof spanAttrs["contract_name"] === "string"
+        ? spanAttrs["contract_name"]
+        : undefined;
+  const contractRevision =
+    typeof spanAttrs["contract.revision"] === "string"
+      ? spanAttrs["contract.revision"]
+      : typeof spanAttrs["contract_revision"] === "string"
+        ? spanAttrs["contract_revision"]
+        : undefined;
+
   // 3. Determine Tool / Operation Name
   let toolName: string | undefined;
   let isTool = false;
@@ -358,6 +371,8 @@ function processSpan(
     tenantId,
     durationMs,
     outcome,
+    ...(contractName ? { contractName } : {}),
+    ...(contractRevision ? { contractRevision } : {}),
     ...(mappedErrorCode ? { errorCode: mappedErrorCode } : {}),
     ...(cacheOutcome ? { cacheOutcome } : {}),
     ...(hasTokens
@@ -380,6 +395,11 @@ function processSpan(
     toolName,
     durationMs,
     isError,
+    ...(contractName ? { contractName } : {}),
+    ...(contractRevision ? { contractRevision } : {}),
+    ...(contractName?.startsWith("bundle:")
+      ? { bundleId: contractName.slice("bundle:".length) }
+      : {}),
     ...(rawErrorCode ? { errorCode: rawErrorCode } : {}),
     cached: isCached,
     ...(hasTokens ? { tokenCount: totalTokens } : {}),

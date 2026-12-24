@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import {
@@ -11,15 +11,20 @@ import {
   StorageDescriptorRevisionStore,
   type DeclarativeAdminContractBinding,
 } from "@chainmcp/admin";
+import { TelemetryRecordingSink } from "@chainmcp/analytics";
+import { createFieldProjector } from "@chainmcp/core";
 import {
   createStorageDriverFromConfig,
+  loadTokenizerFromConfig,
   parseGatewayConfig,
   resolveConfigSecrets,
   type StorageConfig,
+  type TokenMetricsConfig,
 } from "@chainmcp/config";
-import { DynamicGateway } from "@chainmcp/gateway";
+import { DynamicGateway, KeyValueRevisionStore } from "@chainmcp/gateway";
 import { MemoryStorageDriver, type StorageDriver } from "@chainmcp/storage";
 
+import { createBundleZipArchive } from "../bundle-archive.js";
 import { findConfigPath, loadServerConfigFile } from "../config-loader.js";
 
 async function fileExists(path: string): Promise<boolean> {
@@ -95,8 +100,29 @@ export async function studioCommand(
   }
 
   let storageConfig: StorageConfig | undefined;
+  let tokenMetricsConfig: TokenMetricsConfig | undefined;
   let parsedConfig: unknown | undefined;
   const bindings: DeclarativeAdminContractBinding[] = [];
+  const configSources: Array<{
+    readonly tenantId: string;
+    readonly contractName: string;
+    readonly content: string;
+    readonly destinationPolicy: {
+      readonly baseUrl: string;
+      readonly allowedHosts: readonly string[];
+      readonly allowInsecureHttp?: boolean | undefined;
+    };
+    readonly limits?:
+      | {
+          readonly timeoutMs?: number | undefined;
+          readonly maxResponseBytes?: number | undefined;
+          readonly maxRequestBytes?: number | undefined;
+          readonly maxRedirects?: number | undefined;
+        }
+      | undefined;
+    readonly activate: boolean;
+  }> = [];
+  let revisionNamespace = "chainmcp_studio_revisions";
 
   if (configPath && (await fileExists(configPath))) {
     try {
@@ -114,17 +140,49 @@ export async function studioCommand(
         const resolved = resolveConfigSecrets(parsed);
         const gatewayConfig = parseGatewayConfig(resolved.config);
         storageConfig = gatewayConfig.storage;
+        tokenMetricsConfig = gatewayConfig.tokenMetrics;
+        if (gatewayConfig.revisionRegistry.enabled) {
+          revisionNamespace = gatewayConfig.revisionRegistry.namespace;
+        }
         if (Array.isArray(gatewayConfig.contracts)) {
           for (const contract of gatewayConfig.contracts) {
             if (contract.destination) {
+              const destinationPolicy = {
+                baseUrl: contract.destination.baseUrl,
+                allowedHosts: [...contract.destination.allowedHosts],
+                ...(contract.destination.allowInsecureHttp
+                  ? { allowInsecureHttp: true }
+                  : {}),
+              };
               bindings.push({
                 tenantId: contract.tenantId,
                 contractName: contract.name,
-                destinationPolicy: {
-                  baseUrl: contract.destination.baseUrl,
-                  allowedHosts: [...contract.destination.allowedHosts],
-                },
+                destinationPolicy,
+                ...(contract.limits !== undefined
+                  ? { limits: contract.limits }
+                  : {}),
               });
+              try {
+                const specPath = resolve(
+                  dirname(configPath ?? cwd),
+                  contract.spec,
+                );
+                if (await fileExists(specPath)) {
+                  const content = await readFile(specPath, "utf8");
+                  configSources.push({
+                    tenantId: contract.tenantId,
+                    contractName: contract.name,
+                    content,
+                    destinationPolicy,
+                    ...(contract.limits !== undefined
+                      ? { limits: contract.limits }
+                      : {}),
+                    activate: contract.autoActivate !== false,
+                  });
+                }
+              } catch {
+                // A missing or unreadable configured spec is reported by publish.
+              }
             }
           }
         }
@@ -194,7 +252,28 @@ export async function studioCommand(
   }
 
   // 5. Gateway and Admin surface
-  const gateway = new DynamicGateway({});
+  const revisionStore = new KeyValueRevisionStore({
+    store: storageDriver.getKeyValueStore(revisionNamespace),
+  });
+  const tokenizer = await loadTokenizerFromConfig(
+    tokenMetricsConfig ?? {
+      enabled: true,
+      tokenizer: "approximate",
+      modelId: "cl100k_base",
+      charactersPerToken: 4,
+    },
+    { baseDir: configPath ? dirname(resolve(configPath)) : cwd },
+  );
+  const metrics = new TelemetryRecordingSink({
+    ringBuffer: storageDriver.getTelemetryRingBuffer(),
+  });
+  const gateway = new DynamicGateway({
+    revisionIds: "content",
+    revisionStore,
+    metrics,
+    projector: createFieldProjector(),
+    ...(tokenizer !== undefined ? { tokenizer } : {}),
+  });
   const admin = new DeclarativeAdmin({
     gateway,
     tokens: [
@@ -207,6 +286,7 @@ export async function studioCommand(
     contracts: bindings,
     repository,
     storageDriver,
+    bundleExporter: async (input) => createBundleZipArchive(input),
     ...(configPath !== undefined ? { configPath } : {}),
     ...(parsedConfig !== undefined ? { configObject: parsedConfig } : {}),
     ...(configPath !== undefined
@@ -222,6 +302,28 @@ export async function studioCommand(
         }
       : {}),
   });
+
+  for (const source of configSources) {
+    try {
+      if (
+        await admin.hasPersistedSpecSource(source.tenantId, source.contractName)
+      ) {
+        continue;
+      }
+      await admin.importSpecSource({
+        tenantId: source.tenantId,
+        contractName: source.contractName,
+        content: source.content,
+        destinationPolicy: source.destinationPolicy,
+        ...(source.limits !== undefined ? { limits: source.limits } : {}),
+        strict: true,
+        activate: source.activate,
+        sourceKind: "content",
+      });
+    } catch {
+      // Invalid or empty configured specs stay bound but have no tools until fixed.
+    }
+  }
 
   try {
     await admin.restore();
@@ -242,6 +344,7 @@ export async function studioCommand(
       admin,
       host,
       port,
+      mcp: true,
       ...(options.allowRemote !== undefined
         ? { allowRemote: options.allowRemote }
         : {}),

@@ -705,6 +705,113 @@ all of their APIs in one place.
 
 ---
 
+### P1-11 — Source intake and binding lifecycle, persisted configuration
+
+**Status: done (2026-12-23).** Spec intake no longer requires a pre-existing
+config binding: `POST /api/v1/tenants/{tenant}/specs` (and `POST .../sources`)
+accepts `baseUrl`, optional `allowedHosts` / `allowInsecureHttp`, optional
+`activate`, and an optional `contract` auto-derived from the spec title. Sources
+and every revision (content, compiled summaries, diagnostics, destination
+policy) persist in the `chainmcp_admin_sources` key-value namespace; Studio
+wires a content-addressed `KeyValueRevisionStore` over the shared storage driver
+so sources and bundles survive restarts on Memory, SQLite, and PostgreSQL.
+`GET .../sources`, `GET .../sources/{contract}?revision=...`, and
+`/sources/{contract}/revisions/{id}/activate` + `/rollback` provide the source
+revision panel; `/contracts/{contract}/tools` accepts `?revision=` and falls
+back to the latest draft so unactivated uploads are visible. `admin.restore()`
+recompiles persisted sources, restores active source pointers, and
+re-materializes bundle revisions with proposal/lifecycle metadata. Studio's
+source panel now supports create/update spec intake (base URL, allowed hosts,
+strict/activate toggles, inline diagnostics), revision selection, activation,
+rollback, and "new spec revision". **Persistence decision recorded:** local
+development targets **PostgreSQL 17.12**; managed deployments use **Supabase**
+via `storage.driver: postgres` with the optional `pg` peer dependency (see
+`docs/studio.md` and `packages/admin/API.md`). Tests:
+`packages/admin/tests/specs.test.ts`, `packages/cli/tests/studio.test.ts`.
+
+### P1-12 — Saved bundle configuration and editable next versions
+
+**Status: done (2026-12-23).** `GET .../bundles/{id}` now returns `maxTools` and
+the full editable `definition` (source contract/tool/revision pins, optional
+name override, prefix, description override, projection, cache), plus
+`prefix`/`nameOverride`/`descriptionOverride` and stale-pin state
+(`sourceOutdated`, `activeSourceRevisionId`, `latestSourceRevisionId`) per tool;
+each revision summary carries its own definition. Added `GET .../bundles/{id}/diff`
+(revision-to-revision), `POST .../bundles/{id}/diff` (candidate change preview
+before publish), `POST .../bundles/{id}/refresh-pins` (latest active source pin
+resolution with verified tool existence, preview and diff), and
+`GET .../bundles/{id}/revisions/{revision}`. Studio's Published bundles panel
+adds "Load into composer / new version", "Diff revisions", "Refresh source
+pins", stale-pin badges, and pre-publish diff review; revision definitions
+round-trip through `bundleDefinitionToolReferences` so publishing the same id
+creates the next revision while older revisions remain rollback-able.
+
+### P1-13 — Packaged, self-hosted MCP server export (zip)
+
+**Status: done (2026-12-23).** Added `bundleExporter` support and
+`GET .../bundles/{id}/export?revision=&transport=http|stdio`; Studio wires the
+CLI `createBundleZipArchive` generator. Archives contain the standalone MCP
+server runtime, curated `descriptors.json`, integrity artifacts,
+`bundle.metadata.json`, materialized `spec/sources/` OpenAPI files, Dockerfile,
+`.env.example`, and a README with deployment/client snippets; Studio admin
+surfaces and Studio tokens are excluded, HTTP config requires bearer auth
+through the `${CHAINMCP_TOKEN}` env reference, and upstream credentials stay on
+the host via env references. Connect responses add export download details and
+self-hosted snippets, and the bundle panel adds **Download self-hosted zip**.
+Tests: `packages/cli/tests/studio.test.ts`, `packages/cli/tests/zip.test.ts`,
+`packages/admin/tests/bundle-export.test.ts`.
+
+### P1-14 — Managed hosting, domains, and billing
+
+**Status: planned.** Second hosting stage: provision a dedicated cloud VM and
+domain per tenant/bundle, surface the endpoint and connection status in Studio,
+and meter usage for billing. Requires deployment orchestration, secret
+provisioning, per-bundle MCP endpoint routing, and billing integration beyond
+the current self-hosted gateway.
+
+### P1-15 — Bundle-scoped MCP serving and Studio connect panel
+
+**Status: done (2026-12-23).** `DynamicGateway.getContractRuntime` exposes a
+read-only runtime scoped to one active `bundle:<id>` revision and re-resolves
+the active revision on every `tools/list` / `tools/call`, so activation,
+rollback, and disable take effect without restarting the transport.
+`startDeclarativeAdminServer` now accepts `mcp: true` and mounts authenticated
+bundle endpoints at `/mcp/{tenant}/{bundleId}` on the Studio port using the
+shared `@chainmcp/server` Streamable HTTP/SSE handler (bearer auth, bundle-level
+required scopes, Host/Origin protections). Added admin routes
+`GET .../bundles/{id}/connect` and `POST .../bundles/{id}/mcp/test`, updated
+bundle snippets to default to remote Streamable HTTP with `CHAINMCP_TOKEN`
+instructions and the real bundle URL, and added Studio "Connect MCP" and "Test
+tools/list" actions. Tests: `packages/cli/tests/studio.test.ts` (live MCP client
+against a published bundle, unauthorized 401, scoped tools, inactive 409),
+`packages/admin/tests/bundles.test.ts`, and `packages/admin/tests/snippets.test.ts`.
+
+### P1-16 — Bundle/revision metrics and next-version feedback loop
+
+**Status: done (2026-12-23).** Added contract attribution to
+`ToolDefinition`/`RuntimeEvent`, tool tracer spans (`contract.name`), span
+derivation and OTLP telemetry (`contractName`, `contractRevision`, derived
+`bundleId`). Telemetry storage (memory, SQLite, PostgreSQL + additive migration
+v2) now stores and filters by `contractName`, `contractRevision`, and
+`bundleId`. Studio wires `TelemetryRecordingSink` into its gateway with an
+approximate/config tokenizer, so MCP bundle calls record exactly one telemetry
+event with the bundle contract and active revision. Added bundle APIs:
+`GET .../bundles/{id}/metrics`, `GET .../bundles/{id}/telemetry`,
+`GET .../bundles/{id}/insights` (bundle descriptors, diagnostics, unused tools,
+evidence-backed suggestions, base/candidate definitions, preview, diff), and
+`GET .../bundles/{id}/compare`; global telemetry routes accept
+`contract`/`revision`/`bundle` filters. Studio adds the bundle Insights panel
+with 1h/24h/7d window, summary cards, per-tool table, unused tools, v1-v2
+comparison, per-suggestion and apply-all actions into the composer, and shows
+contract/revision attribution in the existing observability event table.
+Tests: `packages/admin/tests/bundle-insights.test.ts`,
+`packages/storage/tests/storage.test.ts`,
+`packages/analytics/tests/{index,otlp}.test.ts`, and
+`packages/cli/tests/studio.test.ts` (live MCP call through local upstream).
+Docs/API/changeset updated.
+
+---
+
 ## P2 — Hardening and completeness
 
 ### P2-0 — Make CI report the truth and stop failing on toolchain drift

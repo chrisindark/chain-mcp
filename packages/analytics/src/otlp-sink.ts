@@ -179,6 +179,14 @@ export class OtlpIngestionSink {
           typeof attrs["tenant.id"] === "string"
             ? attrs["tenant.id"]
             : defaultTenant;
+        const contractName =
+          typeof attrs["contract.name"] === "string"
+            ? attrs["contract.name"]
+            : undefined;
+        const contractRevision =
+          typeof attrs["contract.revision"] === "string"
+            ? attrs["contract.revision"]
+            : undefined;
         const outcome =
           attrs["outcome"] === "error" || attrs["outcome"] === "rate_limited"
             ? attrs["outcome"]
@@ -224,6 +232,8 @@ export class OtlpIngestionSink {
             tenantId,
             durationMs,
             outcome,
+            ...(contractName ? { contractName } : {}),
+            ...(contractRevision ? { contractRevision } : {}),
             ...(errorCode ? { errorCode } : {}),
             ...(cacheOutcome ? { cacheOutcome } : {}),
           });

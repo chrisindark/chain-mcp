@@ -27,7 +27,7 @@ const runtime = new InMemoryToolRuntime({
 
 ### Inbound Verifiers and Principal Shape
 
-Inbound HTTP transports authenticate incoming MCP requests using verifiers (`createBearerTokenVerifier`, `createApiKeyVerifier`, `createJwtVerifier`).
+Inbound HTTP transports authenticate incoming MCP requests using verifiers (`createBearerTokenVerifier`, `createApiKeyVerifier`, `createJwtVerifier`, `createSupabaseJwtVerifier`).
 
 Every authenticated caller is mapped to an `InboundPrincipalConfig`:
 
@@ -62,6 +62,21 @@ auth:
 ```
 
 The dynamic gateway runs in multi-tenant mode and refuses to start with JWT verification unless tenant identity is mapped explicitly: `auth.inbound.jwt.tenantClaim`, a programmatic `mapClaims`, or an explicit `tenant` fallback is required. Implicit `tenantId`/`tid` claims are not consulted in that mode.
+
+### Supabase JWKS preset
+
+`createSupabaseJwtVerifier` wraps `createJwtVerifier` with Supabase Auth defaults: it derives `jwksUri` (`<supabaseUrl>/auth/v1/.well-known/jwks.json`) and `issuer` (`<supabaseUrl>/auth/v1`), defaults `audience` to `authenticated`, and verifies ES256/RS256 tokens from the project JWKS. Tenant identity is always explicit (`tenantClaim`, `mapClaims`, or `fallbackTenantId`); `tenantClaim` supports dotted paths to nested claims such as `app_metadata.organization_id` (nexestate) or `app_metadata.tenant_id`. A verified token without tenant context rejects with `TENANT_REQUIRED`.
+
+```yaml
+auth:
+  inbound:
+    jwt:
+      provider: supabase
+      supabaseUrl: https://<project-ref>.supabase.co
+      tenantClaim: app_metadata.organization_id
+```
+
+`provider: supabase` is also implied when `supabaseUrl` is set, and `jwksUri`/`issuer`/`audience` remain individually overridable.
 
 ## 3. Encrypted Secret Storage
 

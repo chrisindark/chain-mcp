@@ -1,0 +1,76 @@
+{
+  "id": "echo-gate-diag",
+  "maxTools": 9,
+  "source": {
+    "contractName": "echo-gate",
+    "destinationPolicy": {
+      "allowInsecureHttp": false,
+      "allowedHosts": ["echo-gate.example.com"],
+      "baseUrl": "https://echo-gate.example.com"
+    },
+    "limits": {
+      "maxRedirects": 0,
+      "maxRequestBytes": 262144,
+      "maxResponseBytes": 1048576,
+      "timeoutMs": 15000
+    },
+    "spec": "../contracts/echo-gate.openapi.json"
+  },
+  "tenantId": "coalition",
+  "tools": [
+    {
+      "contract": "echo-gate",
+      "description": "Basic echo-gate API health status.",
+      "name": "echo_gate_health_check",
+      "tool": "health_check_api_v1_health_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Report echo-gate dependency health for Postgres, Redis, Qdrant, and Celery.",
+      "name": "echo_gate_health",
+      "tool": "endpoint_api_v1_health_deps_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Send an OpenAI-style chat completion through echo-gate with semantic caching.",
+      "name": "echo_gate_chat_completion",
+      "tool": "create_chat_completion_api_v1_chat_completions_post"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Inspect the echo-gate semantic cache for a prompt without calling a provider.",
+      "name": "echo_gate_semantic_cache_search",
+      "tool": "semantic_search_api_v1_chat_completions_semantic_search_post"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "List filtered gateway request traces.",
+      "name": "echo_gate_list_traces",
+      "tool": "get_gateway_request_logs_api_v1_gateway_requests_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Fetch one gateway request trace by log id.",
+      "name": "echo_gate_get_trace",
+      "tool": "get_gateway_request_log_api_v1_gateway_requests_log_id_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Get aggregated echo-gate dashboard analytics (KPIs, cache, model, latency).",
+      "name": "echo_gate_analytics_dashboard",
+      "tool": "get_dashboard_data_api_v1_analytics_dashboard_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Get echo-gate latency metrics and pipeline breakdown.",
+      "name": "echo_gate_analytics_latency",
+      "tool": "get_latency_metrics_api_v1_analytics_latency_get"
+    },
+    {
+      "contract": "echo-gate",
+      "description": "Group echo-gate spend and latency by metadata tag.",
+      "name": "echo_gate_analytics_group_by",
+      "tool": "get_metadata_group_by_api_v1_analytics_group_by_get"
+    }
+  ]
+}

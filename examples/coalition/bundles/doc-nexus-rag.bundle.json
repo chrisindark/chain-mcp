@@ -1,0 +1,58 @@
+{
+  "id": "doc-nexus-rag",
+  "maxTools": 6,
+  "source": {
+    "contractName": "doc-nexus",
+    "destinationPolicy": {
+      "allowInsecureHttp": false,
+      "allowedHosts": ["doc-nexus.example.com"],
+      "baseUrl": "https://doc-nexus.example.com"
+    },
+    "limits": {
+      "maxRedirects": 0,
+      "maxRequestBytes": 262144,
+      "maxResponseBytes": 1048576,
+      "timeoutMs": 15000
+    },
+    "spec": "../contracts/doc-nexus.openapi.json"
+  },
+  "tenantId": "coalition",
+  "tools": [
+    {
+      "contract": "doc-nexus",
+      "description": "Ingest a PDF, Markdown, HTML, or text document from a signed URL and enqueue processing.",
+      "name": "ingest_document_by_url",
+      "tool": "ingest_document_api_v1_ingest_post"
+    },
+    {
+      "contract": "doc-nexus",
+      "description": "Get ingestion job status and progress for the authenticated tenant.",
+      "name": "get_job_status",
+      "tool": "get_job_status_api_v1_status_job_id_get"
+    },
+    {
+      "contract": "doc-nexus",
+      "description": "Query indexed documents and return verbatim, span-verifiable claims.",
+      "name": "query_documents",
+      "tool": "query_documents_api_v1_query_post"
+    },
+    {
+      "contract": "doc-nexus",
+      "description": "List ingested documents for the authenticated tenant.",
+      "name": "list_documents",
+      "tool": "list_documents_api_v1_documents_get"
+    },
+    {
+      "contract": "doc-nexus",
+      "description": "Delete a document and cascade removal of its indexed chunks.",
+      "name": "delete_document",
+      "tool": "delete_document_api_v1_documents_document_id_delete"
+    },
+    {
+      "contract": "doc-nexus",
+      "description": "Verify an exact source span and SHA-256 for a returned verbatim claim.",
+      "name": "verify_span",
+      "tool": "get_document_span_api_v1_documents_document_id_span_get"
+    }
+  ]
+}

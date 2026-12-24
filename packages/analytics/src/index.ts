@@ -71,6 +71,12 @@ export {
 } from "./otlp-sink.js";
 
 export {
+  TelemetryRecordingSink,
+  runtimeEventToTelemetryEvent,
+  type TelemetryRecordingSinkOptions,
+} from "./telemetry-recorder.js";
+
+export {
   analyzeTelemetryDiagnostics,
   type OptimizationHintCategory,
   type OptimizationHintSeverity,

@@ -57,7 +57,7 @@ describePostgres("PostgresStorageDriver (integration)", () => {
     const ledger = await observer.query<{ version: number }>(
       "SELECT version FROM chainmcp_schema_migrations ORDER BY version",
     );
-    expect(ledger.rows.map((row) => row.version)).toEqual([1]);
+    expect(ledger.rows.map((row) => row.version)).toEqual([1, 2]);
 
     const uninit = createPostgresStorageDriver({ url });
     expect(() => uninit.getKeyValueStore("x")).toThrow(
@@ -202,6 +202,9 @@ describePostgres("PostgresStorageDriver (integration)", () => {
         timestamp: 500,
         tenantId: "t1",
         toolName: "fetch_data",
+        contractName: "bundle:core",
+        contractRevision: "rev-2",
+        bundleId: "core",
         isError: true,
         errorCode: "UPSTREAM_FAILURE",
         tokenCount: 42,
@@ -235,7 +238,17 @@ describePostgres("PostgresStorageDriver (integration)", () => {
       cached: true,
       errorCode: "UPSTREAM_FAILURE",
       tokenCount: 42,
+      contractName: "bundle:core",
+      contractRevision: "rev-2",
+      bundleId: "core",
     });
+
+    const attributed = await ring.query({
+      contractName: "bundle:core",
+      contractRevision: "rev-2",
+      bundleId: "core",
+    });
+    expect(attributed.map((event) => event.id)).toEqual(["ev-5"]);
 
     const bounded = await ring.query({ since: 250, until: 450 });
     expect(bounded.map((event) => event.id)).toEqual(["ev-3", "ev-4"]);
@@ -450,7 +463,7 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
   it("applies the baseline migration once and verifies the ledger on repeat runs", async () => {
     const pool = await createSchemaPool();
 
-    expect(await runPostgresMigrations(pool)).toEqual([1]);
+    expect(await runPostgresMigrations(pool)).toEqual([1, 2]);
     // Idempotent: a second start applies nothing and does not duplicate rows.
     expect(await runPostgresMigrations(pool)).toEqual([]);
 
@@ -462,13 +475,19 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
     }>(
       "SELECT version, name, checksum, applied_at FROM chainmcp_schema_migrations ORDER BY version",
     );
-    expect(ledger.rows).toHaveLength(1);
+    expect(ledger.rows).toHaveLength(2);
     expect(ledger.rows[0]).toMatchObject({
       version: 1,
       name: "initial-schema",
     });
-    expect(ledger.rows[0]!.checksum).toMatch(/^[a-f0-9]{64}$/);
-    expect(Number(ledger.rows[0]!.applied_at)).toBeGreaterThan(0);
+    expect(ledger.rows[1]).toMatchObject({
+      version: 2,
+      name: "telemetry-contract-attribution",
+    });
+    for (const row of ledger.rows) {
+      expect(row.checksum).toMatch(/^[a-f0-9]{64}$/);
+      expect(Number(row.applied_at)).toBeGreaterThan(0);
+    }
 
     const tables = await pool.query<{ table_name: string }>(
       `SELECT table_name FROM information_schema.tables
@@ -501,7 +520,7 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
        VALUES ('legacy', 'tenant-a', 'kept', '"survives"', 1, NULL)`,
     );
 
-    expect(await runPostgresMigrations(pool)).toEqual([1]);
+    expect(await runPostgresMigrations(pool)).toEqual([1, 2]);
 
     const kept = await pool.query<{ value: string }>(
       "SELECT value FROM chainmcp_kv WHERE namespace = 'legacy' AND key = 'kept'",
@@ -510,7 +529,7 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
     const ledger = await pool.query<{ version: number }>(
       "SELECT version FROM chainmcp_schema_migrations",
     );
-    expect(ledger.rows.map((row) => row.version)).toEqual([1]);
+    expect(ledger.rows.map((row) => row.version)).toEqual([1, 2]);
   });
 
   it("serializes concurrent replicas through the advisory lock", async () => {
@@ -524,11 +543,11 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
     ]);
 
     // Exactly one process applies the migration; the other waits, then sees it.
-    expect([...firstApplied, ...secondApplied]).toEqual([1]);
+    expect([...firstApplied, ...secondApplied]).toEqual([1, 2]);
     const ledger = await first.query<{ count: string }>(
       "SELECT COUNT(*)::text AS count FROM chainmcp_schema_migrations",
     );
-    expect(ledger.rows[0]!.count).toBe("1");
+    expect(ledger.rows[0]!.count).toBe("2");
   });
 
   it("refuses to run when an applied migration was edited", async () => {
@@ -550,19 +569,19 @@ describePostgres("PostgreSQL schema migrations (integration)", () => {
     // Unknown but contiguous: the running release does not know this version.
     await pool.query(
       `INSERT INTO chainmcp_schema_migrations (version, name, checksum, applied_at)
-       VALUES (2, 'from-the-future', 'unknown', 0)`,
+       VALUES (3, 'from-the-future', 'unknown', 0)`,
     );
     await expect(runPostgresMigrations(pool)).rejects.toMatchObject({
       code: "POSTGRES_MIGRATION_UNKNOWN_VERSION",
     });
     await pool.query(
-      "DELETE FROM chainmcp_schema_migrations WHERE version = 2",
+      "DELETE FROM chainmcp_schema_migrations WHERE version = 3",
     );
 
     // Contiguity is required even when the versions themselves are known.
     await pool.query(
       `INSERT INTO chainmcp_schema_migrations (version, name, checksum, applied_at)
-       VALUES (3, 'gap', 'unknown', 0)`,
+       VALUES (4, 'gap', 'unknown', 0)`,
     );
     await expect(runPostgresMigrations(pool)).rejects.toMatchObject({
       code: "POSTGRES_MIGRATION_OUT_OF_ORDER",

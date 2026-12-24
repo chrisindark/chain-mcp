@@ -38,6 +38,7 @@
     "@chainmcp/declarative": "workspace:*",
     "@chainmcp/executor": "workspace:*",
     "@chainmcp/gateway": "workspace:*",
+    "@chainmcp/server": "workspace:*",
     "@chainmcp/storage": "workspace:*",
     "zod": "^4.1.12"
   },

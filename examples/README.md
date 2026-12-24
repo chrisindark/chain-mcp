@@ -10,6 +10,7 @@ This directory contains runnable end-to-end examples demonstrating ChainMcp in a
 | :-------------------------------- | :-------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **[`petstore/`](./petstore)**     | **Contract-First (OpenAPI)**      | Compiles `petstore/openapi.yaml`, validates schemas, binds with `@chainmcp/executor`, and serves tools over stdio with `@chainmcp/server`.                     |
 | **[`code-first/`](./code-first)** | **Code-First (TypeScript + Zod)** | Authors custom tools directly in TypeScript using `@chainmcp/authoring` and Zod (`defineTool`), executing through the exact same security and policy pipeline. |
+| **[`coalition/`](./coalition)**   | **Curated Bundles**               | Authored and verified `bundle:echo-gate-diag`, `bundle:doc-nexus-rag`, and `bundle:nexestate-ops` contracts with `maxTools` and SSRF allowlist audits.         |
 
 ---
 

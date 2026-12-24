@@ -42,15 +42,17 @@ export interface GenerateSnippetsOptions {
   readonly configPath?: string | undefined;
   readonly configObject?: unknown | undefined;
   readonly sseUrl?: string | undefined;
+  readonly remoteUrl?: string | undefined;
   readonly token?: string | undefined;
-  readonly transport?: "stdio" | "sse" | undefined;
+  readonly tokenEnv?: boolean | undefined;
+  readonly transport?: "stdio" | "sse" | "http" | undefined;
 }
 
 export interface ClientSnippetsResponse {
   readonly ok: boolean;
   readonly serverName: string;
   readonly configPath: string;
-  readonly transport: "stdio" | "sse";
+  readonly transport: "stdio" | "sse" | "http";
   readonly snippets: {
     readonly claudeDesktop: ClientSnippetDefinition;
     readonly cursor: ClientSnippetDefinition;
@@ -134,7 +136,11 @@ export async function generateClientExportSnippets(
 ): Promise<ClientSnippetsResponse> {
   const rawName = options.serverName || "chainmcp";
   const serverName = rawName.replace(/[^a-zA-Z0-9_-]/g, "-") || "chainmcp";
-  const transport = options.transport ?? (options.sseUrl ? "sse" : "stdio");
+  const transport =
+    options.transport ??
+    (options.sseUrl ? "sse" : options.remoteUrl ? "http" : "stdio");
+  const remoteUrl =
+    options.remoteUrl ?? options.sseUrl ?? "http://127.0.0.1:3341/mcp";
   const configPath = options.configPath
     ? resolve(options.configPath)
     : "chainmcp.config.yaml";
@@ -215,13 +221,15 @@ export async function generateClientExportSnippets(
     );
   }
 
-  if (options.token) {
+  if (options.token || options.tokenEnv) {
     if (!envVars.has("CHAINMCP_TOKEN")) {
       envVars.add("CHAINMCP_TOKEN");
       envInstructions.push({
         variable: "CHAINMCP_TOKEN",
-        field: "auth.token",
-        description: "Authentication token for ChainMcp server / gateway",
+        field: options.tokenEnv ? "mcp.auth" : "auth.token",
+        description: options.tokenEnv
+          ? "Bearer token for the ChainMcp MCP endpoint (use the Studio bearer token for local Studio connections)"
+          : "Authentication token for ChainMcp server / gateway",
         bashExport: `export CHAINMCP_TOKEN="your-chainmcp-token-here"`,
         powershellExport: `$env:CHAINMCP_TOKEN="your-chainmcp-token-here"`,
       });
@@ -237,16 +245,31 @@ export async function generateClientExportSnippets(
 
   // 1. Claude Desktop
   let claudeJson: Record<string, unknown>;
-  if (transport === "sse") {
+  if (transport === "sse" && !options.sseUrl && options.remoteUrl) {
     claudeJson = {
       mcpServers: {
         [serverName]: {
           command: "npx",
-          args: [
-            "-y",
-            "mcp-remote",
-            options.sseUrl || "http://127.0.0.1:3341/sse",
-          ],
+          args: ["-y", "mcp-remote", remoteUrl],
+          ...(Object.keys(claudeEnv).length > 0 ? { env: claudeEnv } : {}),
+        },
+      },
+    };
+  } else if (transport === "http" || transport === "sse") {
+    const isHttp = transport === "http";
+    claudeJson = {
+      mcpServers: {
+        [serverName]: {
+          command: "npx",
+          args: isHttp
+            ? [
+                "-y",
+                "mcp-remote",
+                remoteUrl,
+                "--header",
+                "Authorization: Bearer ${CHAINMCP_TOKEN}",
+              ]
+            : ["-y", "mcp-remote", remoteUrl],
           ...(Object.keys(claudeEnv).length > 0 ? { env: claudeEnv } : {}),
         },
       },
@@ -277,11 +300,11 @@ export async function generateClientExportSnippets(
 
   // 2. Cursor
   let cursorJson: Record<string, unknown>;
-  if (transport === "sse") {
+  if (transport === "http" || transport === "sse") {
     cursorJson = {
       mcpServers: {
         [serverName]: {
-          url: options.sseUrl || "http://127.0.0.1:3341/sse",
+          url: remoteUrl,
           headers: {
             Authorization: "Bearer ${env:CHAINMCP_TOKEN}",
           },
@@ -314,8 +337,10 @@ export async function generateClientExportSnippets(
 
   // 3. Claude Code CLI
   let claudeCodeCmd: string;
-  if (transport === "sse") {
-    claudeCodeCmd = `claude mcp add ${serverName} "${options.sseUrl || "http://127.0.0.1:3341/sse"}"`;
+  if (transport === "http") {
+    claudeCodeCmd = `claude mcp add --transport http ${serverName} "${remoteUrl}" --header "Authorization: Bearer \${CHAINMCP_TOKEN}"`;
+  } else if (transport === "sse") {
+    claudeCodeCmd = `claude mcp add ${serverName} "${remoteUrl}"`;
   } else {
     const envFlags = [...envVars].map((v) => `-e ${v}="\${${v}}"`).join(" ");
     claudeCodeCmd = `claude mcp add ${serverName}${envFlags ? ` ${envFlags}` : ""} -- npx -y @chainmcp/cli serve --config "${configPath}"`;

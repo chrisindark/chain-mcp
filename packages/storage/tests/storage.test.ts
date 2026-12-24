@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import {
   createMemoryStorageDriver,
@@ -158,6 +159,22 @@ describe("Storage Package (@chainmcp/storage)", () => {
         limit: 2,
       });
       expect(offsetDesc.map((e) => e.id)).toEqual(["ev-4", "ev-3"]);
+
+      await buffer.push({
+        id: "ev-6",
+        timestamp: 600,
+        tenantId: "t1",
+        toolName: "bundle_tool",
+        contractName: "bundle:core",
+        contractRevision: "rev-2",
+        bundleId: "core",
+      });
+      const byContract = await buffer.query({ contractName: "bundle:core" });
+      expect(byContract.map((e) => e.id)).toEqual(["ev-6"]);
+      const byRevision = await buffer.query({ contractRevision: "rev-2" });
+      expect(byRevision.map((e) => e.id)).toEqual(["ev-6"]);
+      const byBundle = await buffer.query({ bundleId: "core" });
+      expect(byBundle.map((e) => e.id)).toEqual(["ev-6"]);
     });
   });
 
@@ -275,6 +292,25 @@ describe("Storage Package (@chainmcp/storage)", () => {
         const descOrdered = await ring.query({ order: "desc" });
         expect(descOrdered.map((e) => e.id)).toEqual(["e3", "e2"]);
 
+        await ring.push({
+          id: "e4",
+          timestamp: 4000,
+          toolName: "bundle_tool",
+          tenantId: "tenant-a",
+          contractName: "bundle:core",
+          contractRevision: "rev-2",
+          bundleId: "core",
+        });
+        expect(
+          (await ring.query({ contractName: "bundle:core" })).map((e) => e.id),
+        ).toEqual(["e4"]);
+        expect(
+          (await ring.query({ contractRevision: "rev-2" })).map((e) => e.id),
+        ).toEqual(["e4"]);
+        expect(
+          (await ring.query({ bundleId: "core" })).map((e) => e.id),
+        ).toEqual(["e4"]);
+
         await ring.clear();
         expect(await ring.query()).toHaveLength(0);
       });
@@ -326,6 +362,63 @@ describe("Storage Package (@chainmcp/storage)", () => {
         expect(persistedBlob?.data).toBe("payload-data");
 
         await driver2.close();
+      });
+
+      it("migrates legacy telemetry tables and persists contract attribution", async () => {
+        const legacy = new DatabaseSync(dbPath);
+        legacy.exec(`
+          CREATE TABLE chainmcp_telemetry (
+            id TEXT PRIMARY KEY,
+            timestamp INTEGER NOT NULL,
+            tenant_id TEXT,
+            tool_name TEXT,
+            duration_ms REAL,
+            is_error INTEGER NOT NULL DEFAULT 0,
+            error_code TEXT,
+            cached INTEGER NOT NULL DEFAULT 0,
+            token_count INTEGER,
+            metadata TEXT
+          );
+          INSERT INTO chainmcp_telemetry (id, timestamp, tenant_id, tool_name)
+          VALUES ('legacy-1', 100, 'tenant-a', 'legacy_tool');
+        `);
+        legacy.close();
+
+        const driver = createSqliteStorageDriver({ path: dbPath });
+        await driver.init();
+        try {
+          const ring = driver.getTelemetryRingBuffer();
+          await ring.push({
+            id: "new-1",
+            timestamp: 200,
+            tenantId: "tenant-a",
+            toolName: "bundle_tool",
+            contractName: "bundle:core",
+            contractRevision: "rev-2",
+            bundleId: "core",
+          });
+          const legacyRow = await ring.query({ tenantId: "tenant-a" });
+          expect(legacyRow.map((event) => event.id)).toEqual([
+            "legacy-1",
+            "new-1",
+          ]);
+          expect(legacyRow[0]?.contractName).toBeUndefined();
+          const attributed = await ring.query({
+            contractName: "bundle:core",
+            contractRevision: "rev-2",
+            bundleId: "core",
+          });
+          expect(attributed).toEqual([
+            expect.objectContaining({
+              id: "new-1",
+              contractName: "bundle:core",
+              contractRevision: "rev-2",
+              bundleId: "core",
+            }),
+          ]);
+        } finally {
+          await driver.close();
+        }
       });
     });
   });

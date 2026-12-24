@@ -8,11 +8,12 @@ import {
   type ToolOutputPolicy,
   validateJsonSchema,
 } from "@chainmcp/core";
-import type {
-  CompiledOperation,
-  CompiledRequestBody,
-  CompiledResponse,
-  RequestBodyKind,
+import {
+  deriveToolAnnotations,
+  type CompiledOperation,
+  type CompiledRequestBody,
+  type CompiledResponse,
+  type RequestBodyKind,
 } from "@chainmcp/compiler";
 import {
   normalizeUpstreamCredential,
@@ -176,6 +177,7 @@ export function createUpstreamExecutor(
       name: operation.name,
       description: operation.description,
       inputSchema: operation.inputSchema,
+      annotations: deriveToolAnnotations(operation.method),
       operation: operation.operation,
       execute: (input: unknown, context: ToolContext) =>
         executeOperation(operation, input, context, settings),

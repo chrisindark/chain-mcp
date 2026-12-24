@@ -3,8 +3,9 @@
 ## `@chainmcp/server`
 
 `createMcpServer(runtime, options)` adapts the shared `ToolRuntime` to the
-official TypeScript MCP SDK. Runtime tool names, descriptions, and supported
-input schemas are exposed through `tools/list`; calls go through
+official TypeScript MCP SDK. Runtime tool names, descriptions, supported
+input schemas, and standard MCP `annotations` (`readOnlyHint`,
+`destructiveHint`, `idempotentHint`) are exposed through `tools/list`; calls go through
 `ToolRuntime.callTool`, preserving runtime authorization, input validation,
 rate limiting, cancellation, and telemetry behavior. Listing mode follows the
 runtime's tenancy mode (ADR 0008):
@@ -159,10 +160,12 @@ Browser-origin validation is independent of CORS header emission and always on. 
 
 `createJwtVerifier(options)` additions:
 
-- `tenantClaim` (`string`, optional): explicit claim carrying the tenant id. When set, the implicit `tenantId` and `tid` claims are ignored.
+- `tenantClaim` (`string`, optional): explicit claim carrying the tenant id; dotted paths (for example `app_metadata.organization_id`) traverse nested objects. When set, the implicit `tenantId` and `tid` claims are ignored.
 - `fallbackTenantId` (`string`, optional): tenant used only when the token has no tenant claim. Blank values throw `TypeError` at construction.
 - `requireExplicitClaimMapping` (`boolean`, optional): construction throws `TypeError` unless `mapClaims`, `tenantClaim`, or `fallbackTenantId` supplies tenant identity, and implicit claims are never read.
 
+`createSupabaseJwtVerifier(options)` wraps `createJwtVerifier` for Supabase Auth JWTs. `supabaseUrl` derives `jwksUri` (`<url>/auth/v1/.well-known/jwks.json`) and `issuer` (`<url>/auth/v1`); `audience` defaults to `authenticated`; explicit `jwksUri`, `issuer`, and `audience` override the defaults. It always requires an explicit tenant mapping (`tenantClaim`, `mapClaims`, or `fallbackTenantId`), verifies ES256/RS256 JWKS tokens, and returns `TENANT_REQUIRED` for verified tokens without a tenant claim. `createInboundVerifier` selects this preset when `jwt.provider` is `"supabase"` or `jwt.supabaseUrl` is present, and also accepts JWKS-only JWT configuration (`jwksUri` without `secret`/`publicKey`).
+
 `createInboundVerifier(options, settings?)` accepts `{ multiTenant?: boolean; fallbackTenantId?: string }`. `fallbackTenantId` is passed to JWT verification, and `multiTenant: true` sets `requireExplicitClaimMapping` so a multi-tenant deployment never guesses a tenant from implicit claims.
 
-Built-in verifiers (`createBearerTokenVerifier`, `createApiKeyVerifier`, `createJwtVerifier`, `createCompositeVerifier`) expose their inspected header names (`headerNames`) so CORS `Access-Control-Allow-Headers` can be dynamically computed without drift.
+Built-in verifiers (`createBearerTokenVerifier`, `createApiKeyVerifier`, `createJwtVerifier`, `createSupabaseJwtVerifier`, `createCompositeVerifier`) expose their inspected header names (`headerNames`) so CORS `Access-Control-Allow-Headers` can be dynamically computed without drift.

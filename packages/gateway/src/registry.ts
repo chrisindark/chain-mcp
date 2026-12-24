@@ -125,6 +125,7 @@ export class ContractRegistry {
     const stampedTools: readonly ToolDefinition[] = options.tools.map(
       (tool) => ({
         ...tool,
+        contractName: options.contractName,
         contractRevision: revisionId,
         ownerTenantId: options.tenantId,
       }),
