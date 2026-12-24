@@ -13,7 +13,6 @@
     "deploymentEnabled": {
       "*": false,
       "**": false,
-      "main": true,
       "master": true,
       "staging": true
     }
