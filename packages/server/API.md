@@ -3,8 +3,9 @@
 ## `@chainmcp/server`
 
 `createMcpServer(runtime, options)` adapts the shared `ToolRuntime` to the
-official TypeScript MCP SDK. Runtime tool names, descriptions, and supported
-input schemas are exposed through `tools/list`; calls go through
+official TypeScript MCP SDK. Runtime tool names, descriptions, supported
+input schemas, and standard MCP `annotations` (`readOnlyHint`,
+`destructiveHint`, `idempotentHint`) are exposed through `tools/list`; calls go through
 `ToolRuntime.callTool`, preserving runtime authorization, input validation,
 rate limiting, cancellation, and telemetry behavior. Listing mode follows the
 runtime's tenancy mode (ADR 0008):

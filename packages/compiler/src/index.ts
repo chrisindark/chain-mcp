@@ -8,6 +8,7 @@ export {
   compileOpenApi,
   diffManifests,
 } from "./compile.js";
+export { deriveToolAnnotations } from "./annotations.js";
 export { diffContracts } from "./diff.js";
 export {
   DEFAULT_MAX_SOURCE_BYTES,

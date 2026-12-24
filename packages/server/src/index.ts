@@ -5,6 +5,7 @@ import {
   type RuntimeErrorCode,
   SerializationLimitError,
   stringifyBounded,
+  type ToolAnnotations,
   type ToolContext,
   type ToolRuntime,
 } from "@chainmcp/core";
@@ -84,6 +85,7 @@ type ListedTool = {
   description: string;
   // The audited subset guarantees an object root.
   inputSchema: { type: "object"; [key: string]: unknown };
+  annotations?: ToolAnnotations;
 };
 
 /** Bridges the shared runtime to the official MCP SDK. */
@@ -335,6 +337,7 @@ function toListedTool(tool: {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  annotations?: ToolAnnotations;
 }): ListedTool {
   assertServerToolSchema(tool.name, tool.inputSchema);
   const inputSchemaJson = fromJsonSchema(
@@ -345,6 +348,9 @@ function toListedTool(tool: {
     description: tool.description,
     // The audited subset guarantees an object root.
     inputSchema: inputSchemaJson as ListedTool["inputSchema"],
+    ...(tool.annotations === undefined
+      ? {}
+      : { annotations: { ...tool.annotations } }),
   };
 }
 
@@ -414,6 +420,8 @@ function toolsListingRevision(tools: readonly ListedTool[]): string {
     digest.update(tool.description);
     digest.update("\u0000");
     digest.update(JSON.stringify(tool.inputSchema));
+    digest.update("\u0000");
+    digest.update(JSON.stringify(tool.annotations ?? null));
     digest.update("\u0001");
   }
   return digest.digest("hex").slice(0, 32);

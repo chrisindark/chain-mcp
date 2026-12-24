@@ -1475,6 +1475,69 @@ describe("OAuth token acquisition through the outbound policy", () => {
     expect(transport.requests).toHaveLength(1);
   });
 
+  it.each([
+    {
+      method: "get" as const,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    {
+      method: "head" as const,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    {
+      method: "post" as const,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+    },
+    {
+      method: "put" as const,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    {
+      method: "patch" as const,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+    },
+    {
+      method: "delete" as const,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+      },
+    },
+  ])(
+    "derives MCP tool annotations from HTTP method $method",
+    ({ method, annotations }) => {
+      const executor = createUpstreamExecutor(options(new FakeTransport([])));
+      const tool = executor.createTool(
+        operation({
+          method,
+          readOnly: method === "get" || method === "head",
+        }),
+      );
+      expect(tool.annotations).toEqual(annotations);
+    },
+  );
+
   describe("Base URL scheme, port, and path prefix preservation (RM-06)", () => {
     it("preserves path prefix when building upstream URL", async () => {
       const transport = new FakeTransport([jsonResponse({ status: "ok" })]);

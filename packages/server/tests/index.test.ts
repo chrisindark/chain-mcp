@@ -105,6 +105,35 @@ describe("MCP runtime adapter", () => {
     expect(createdContext?.signal).toBeDefined();
   });
 
+  it("emits standard MCP tool annotations on listed tools", async () => {
+    const runtime = new InMemoryToolRuntime();
+    runtime.register({
+      name: "delete_item",
+      description: "Delete one item",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+      },
+      operation: {},
+      execute: async () => ({ deleted: true }),
+    });
+    const client = await connected(runtime);
+
+    const listed = await client.listTools();
+    expect(listed.tools[0]?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+    });
+  });
+
   it("classifies context creation failures as authorization errors and records metrics", async () => {
     const record = vi.fn();
     const runtime = new InMemoryToolRuntime({ metrics: { record } });

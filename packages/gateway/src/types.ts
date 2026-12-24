@@ -8,6 +8,7 @@ import type {
   ResultProjector,
   RuntimeCacheOptions,
   Tokenizer,
+  ToolAnnotations,
   ToolCachePolicy,
   ToolDefinition,
   ToolTracer,
@@ -272,6 +273,7 @@ export interface ToolSummary {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonSchema;
+  readonly annotations?: ToolAnnotations;
 }
 
 /**

@@ -1176,6 +1176,9 @@ export class DynamicGateway implements ToolRuntime {
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.annotations === undefined
+          ? {}
+          : { annotations: { ...tool.annotations } }),
       })),
       destinationPolicy: {
         baseUrl: revision.destinationPolicy.baseUrl,

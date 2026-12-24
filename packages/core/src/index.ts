@@ -107,10 +107,21 @@ export interface ResultProjector {
   project(request: ResultProjectionRequest): unknown;
 }
 
+/**
+ * Standard MCP tool annotations derived from the tool's HTTP semantics or
+ * declared explicitly by a tool author.
+ */
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+}
+
 export interface ToolDefinition<TInput = unknown, TOutput = unknown> {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  annotations?: ToolAnnotations;
   operation: OperationPolicy;
   /**
    * Immutable contract revision this tool was compiled from. Required when
@@ -359,6 +370,7 @@ export interface ToolRuntime {
     name: string;
     description: string;
     inputSchema: JsonSchema;
+    annotations?: ToolAnnotations;
   }>;
   callTool(
     name: string,
@@ -698,11 +710,18 @@ export class InMemoryToolRuntime implements ToolRuntime {
     name: string;
     description: string;
     inputSchema: JsonSchema;
+    annotations?: ToolAnnotations;
   }> {
-    const summarize = ({ name, description, inputSchema }: ToolDefinition) => ({
+    const summarize = ({
       name,
       description,
       inputSchema,
+      annotations,
+    }: ToolDefinition) => ({
+      name,
+      description,
+      inputSchema,
+      ...(annotations === undefined ? {} : { annotations: { ...annotations } }),
     });
     if (this.tenantMode === "single-tenant") {
       // Single-tenant listings stay unfiltered: every registered tool belongs

@@ -77,6 +77,11 @@
           },
           "required": ["body"],
           "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false
         }
       },
       {
@@ -94,6 +99,11 @@
           },
           "required": ["id"],
           "additionalProperties": false
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
         }
       }
     ],
@@ -116,6 +126,11 @@
           },
           "required": ["userId"],
           "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
         }
       }
     ],

@@ -48,6 +48,29 @@ function invalid(message: string): never {
   throw new GatewayError("REVISION_STORE_INVALID", message);
 }
 
+function parseAnnotations(
+  toolName: string,
+  value: unknown,
+): ToolSummary["annotations"] {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    invalid(
+      `Shared revision store entry for tool '${toolName}' has invalid annotations`,
+    );
+  }
+  const { readOnlyHint, destructiveHint, idempotentHint } = value;
+  if (
+    typeof readOnlyHint !== "boolean" ||
+    typeof destructiveHint !== "boolean" ||
+    typeof idempotentHint !== "boolean"
+  ) {
+    invalid(
+      `Shared revision store entry for tool '${toolName}' has invalid annotations`,
+    );
+  }
+  return { readOnlyHint, destructiveHint, idempotentHint };
+}
+
 function parseTool(value: unknown): ToolSummary {
   if (!isRecord(value)) {
     invalid("Shared revision store entry contains a non-object tool summary");
@@ -65,10 +88,12 @@ function parseTool(value: unknown): ToolSummary {
       `Shared revision store entry for tool '${value.name}' has no input schema`,
     );
   }
+  const annotations = parseAnnotations(value.name, value.annotations);
   return {
     name: value.name,
     description: value.description,
     inputSchema: value.inputSchema as ToolSummary["inputSchema"],
+    ...(annotations === undefined ? {} : { annotations }),
   };
 }
 
