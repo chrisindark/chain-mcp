@@ -217,6 +217,13 @@ export type InboundPrincipalConfig = z.infer<
 
 export const InboundJwtConfigSchema = z
   .object({
+    /**
+     * Optional built-in preset. `supabase` derives the JWKS URL and issuer from
+     * `supabaseUrl` and defaults the audience to `authenticated`.
+     */
+    provider: z.enum(["supabase"]).optional(),
+    /** Supabase project URL; presence enables the Supabase preset. */
+    supabaseUrl: z.string().url().optional(),
     secret: z.string().optional(),
     publicKey: z.string().optional(),
     jwksUri: z.string().url().optional(),
@@ -225,13 +232,27 @@ export const InboundJwtConfigSchema = z
     audience: z.string().optional(),
     clockToleranceSeconds: z.number().int().nonnegative().default(30),
     /**
-     * Explicit claim carrying the tenant id. Multi-tenant gateways require this
+     * Explicit claim carrying the tenant id (supports dotted paths such as
+     * `app_metadata.organization_id`). Multi-tenant gateways require this
      * (or an explicit `tenant` fallback) because implicit claim names are not
      * consulted there.
      */
     tenantClaim: z.string().trim().min(1).max(128).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.provider === "supabase" &&
+      value.supabaseUrl === undefined &&
+      value.jwksUri === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["supabaseUrl"],
+        message: "Supabase JWT preset requires supabaseUrl or jwksUri",
+      });
+    }
+  });
 
 export type InboundJwtConfig = z.infer<typeof InboundJwtConfigSchema>;
 

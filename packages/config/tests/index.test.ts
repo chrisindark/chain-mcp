@@ -807,6 +807,60 @@ describe("auth configuration and factories", () => {
     expect(invalid.success).toBe(false);
   });
 
+  it("parses the Supabase JWT preset and requires JWKS or Supabase URL", () => {
+    const config = parseConfig({
+      version: 1,
+      name: "test",
+      auth: {
+        inbound: {
+          jwt: {
+            provider: "supabase",
+            supabaseUrl: "https://proj.supabase.co/",
+            tenantClaim: " app_metadata.organization_id ",
+          },
+        },
+      },
+    });
+    expect(config.auth.inbound.jwt).toMatchObject({
+      provider: "supabase",
+      supabaseUrl: "https://proj.supabase.co/",
+      tenantClaim: "app_metadata.organization_id",
+      clockToleranceSeconds: 30,
+    });
+
+    const jwksOnly = parseConfig({
+      version: 1,
+      name: "test",
+      auth: {
+        inbound: {
+          jwt: {
+            provider: "supabase",
+            jwksUri: "https://proj.supabase.co/auth/v1/.well-known/jwks.json",
+            tenantClaim: "app_metadata.organization_id",
+          },
+        },
+      },
+    });
+    expect(jwksOnly.auth.inbound.jwt?.provider).toBe("supabase");
+
+    expect(
+      safeParseConfig({
+        version: 1,
+        name: "test",
+        auth: {
+          inbound: { jwt: { provider: "supabase", tenantClaim: "tid" } },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      safeParseConfig({
+        version: 1,
+        name: "test",
+        auth: { inbound: { jwt: { provider: "other" } } },
+      }).success,
+    ).toBe(false);
+  });
+
   it("parses static, env, secretStore, and oauth provider configurations", () => {
     const config = parseConfig({
       version: 1,

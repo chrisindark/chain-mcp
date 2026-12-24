@@ -268,17 +268,35 @@ export interface JwtVerifierOptions {
 }
 
 /**
- * Reads a non-empty string claim. Blank or non-string values count as absent so
- * a token cannot satisfy the tenant requirement with whitespace.
+ * Reads a non-empty string claim. Dotted claim names (for example
+ * `app_metadata.organization_id`) traverse own properties through nested
+ * objects. Blank or non-string values count as absent so a token cannot
+ * satisfy the tenant requirement with whitespace.
  */
 function readStringClaim(
   payload: Record<string, unknown>,
   claim: string,
 ): string | undefined {
-  const value = payload[claim];
-  return typeof value === "string" && value.trim().length > 0
-    ? value
-    : undefined;
+  const readValue = (value: unknown): string | undefined =>
+    typeof value === "string" && value.trim().length > 0 ? value : undefined;
+  if (Object.hasOwn(payload, claim)) {
+    return readValue(payload[claim]);
+  }
+  if (!claim.includes(".")) return undefined;
+  let current: unknown = payload;
+  for (const segment of claim.split(".")) {
+    if (
+      segment.length === 0 ||
+      typeof current !== "object" ||
+      current === null ||
+      Array.isArray(current) ||
+      !Object.hasOwn(current, segment)
+    ) {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return readValue(current);
 }
 
 function assertJwtOptions(options: JwtVerifierOptions): void {
@@ -396,7 +414,11 @@ export function createJwtVerifier(
           const v = createVerify(alg === "RS256" ? "RSA-SHA256" : "SHA256");
           v.update(signatureInput);
           try {
-            return v.verify(key, actualSig);
+            // JWS ES256 signatures are raw IEEE P1363 R||S values rather than
+            // ASN.1 DER sequences.
+            return alg === "ES256"
+              ? v.verify({ key, dsaEncoding: "ieee-p1363" }, actualSig)
+              : v.verify(key, actualSig);
           } catch {
             return false;
           }
@@ -527,6 +549,121 @@ export function createJwtVerifier(
 }
 
 /**
+ * Supabase Auth preset options. `supabaseUrl` derives the project's JWKS URI
+ * (`<url>/auth/v1/.well-known/jwks.json`) and issuer (`<url>/auth/v1`);
+ * `jwksUri`/`issuer`/`audience` override those defaults. Tenant identity must
+ * be mapped explicitly through `tenantClaim`, `mapClaims`, or a configured
+ * `fallbackTenantId`; otherwise construction fails and verified tokens without
+ * a tenant return `TENANT_REQUIRED`.
+ */
+export interface SupabaseJwtVerifierOptions extends Omit<
+  JwtVerifierOptions,
+  | "secret"
+  | "publicKey"
+  | "jwksUri"
+  | "issuer"
+  | "audience"
+  | "tenantClaim"
+  | "requireExplicitClaimMapping"
+> {
+  /** Supabase project URL, for example `https://<ref>.supabase.co`. */
+  supabaseUrl?: string | undefined;
+  /** Explicit JWKS URL override. */
+  jwksUri?: string | undefined;
+  /** Expected issuer override (defaults to `<supabaseUrl>/auth/v1`). */
+  issuer?: string | undefined;
+  /** Expected audience (defaults to `authenticated`). */
+  audience?: string | undefined;
+  /** Explicit tenant claim (supports dotted paths such as `app_metadata.organization_id`). */
+  tenantClaim?: string | undefined;
+}
+
+function normalizeSupabaseUrl(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new TypeError("Supabase URL must be a non-empty http(s) URL");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new TypeError("Supabase URL must be a valid http(s) URL");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new TypeError("Supabase URL must use http or https");
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new TypeError(
+      "Supabase URL must not include credentials, query string, or fragment",
+    );
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${pathname}`;
+}
+
+/**
+ * Creates an inbound verifier preset for Supabase Auth access tokens. It wraps
+ * {@link createJwtVerifier} with Supabase's JWKS, issuer, and `authenticated`
+ * audience defaults and always requires an explicit tenant mapping so a
+ * verified token without tenant context fails closed with `TENANT_REQUIRED`.
+ */
+export function createSupabaseJwtVerifier(
+  options: SupabaseJwtVerifierOptions,
+): InboundAuthVerifier {
+  if (!options || typeof options !== "object") {
+    throw new TypeError("Supabase JWT verifier options must be an object");
+  }
+  const supabaseUrl = normalizeSupabaseUrl(options.supabaseUrl);
+  const explicitJwksUri = options.jwksUri?.trim();
+  if (options.jwksUri !== undefined && !explicitJwksUri) {
+    throw new TypeError("Supabase JWT jwksUri must be a non-empty URL");
+  }
+  const jwksUri =
+    explicitJwksUri ??
+    (supabaseUrl ? `${supabaseUrl}/auth/v1/.well-known/jwks.json` : undefined);
+  if (!jwksUri) {
+    throw new TypeError(
+      "Supabase JWT verification requires supabaseUrl or jwksUri",
+    );
+  }
+  const issuer =
+    options.issuer !== undefined
+      ? options.issuer
+      : supabaseUrl
+        ? `${supabaseUrl}/auth/v1`
+        : undefined;
+  const audience = (
+    options.audience !== undefined ? options.audience : "authenticated"
+  ).trim();
+
+  return createJwtVerifier({
+    jwksUri,
+    ...(options.jwksCacheTtlMs !== undefined
+      ? { jwksCacheTtlMs: options.jwksCacheTtlMs }
+      : {}),
+    ...(options.fetchJwks !== undefined
+      ? { fetchJwks: options.fetchJwks }
+      : {}),
+    ...(issuer !== undefined ? { issuer } : {}),
+    audience,
+    ...(options.clockToleranceSeconds !== undefined
+      ? { clockToleranceSeconds: options.clockToleranceSeconds }
+      : {}),
+    ...(options.tenantClaim !== undefined
+      ? { tenantClaim: options.tenantClaim }
+      : {}),
+    ...(options.fallbackTenantId !== undefined
+      ? { fallbackTenantId: options.fallbackTenantId }
+      : {}),
+    ...(options.mapClaims !== undefined
+      ? { mapClaims: options.mapClaims }
+      : {}),
+    requireExplicitClaimMapping: true,
+  });
+}
+
+/**
  * Combines multiple verifiers, trying each in sequence until one succeeds.
  */
 export function createCompositeVerifier(
@@ -555,11 +692,18 @@ export function createCompositeVerifier(
   };
 }
 
+export interface InboundJwtVerifierOptions extends JwtVerifierOptions {
+  /** Selects a built-in provider preset. `supabase` derives JWKS/issuer defaults. */
+  provider?: "supabase" | undefined;
+  /** Supabase project URL; presence also enables the Supabase preset. */
+  supabaseUrl?: string | undefined;
+}
+
 export interface InboundVerifierFactoryOptions {
   tokens?: Record<string, InboundPrincipalConfig> | undefined;
   apiKeys?: Record<string, InboundPrincipalConfig> | undefined;
   apiKeyHeader?: string | undefined;
-  jwt?: JwtVerifierOptions | undefined;
+  jwt?: InboundJwtVerifierOptions | undefined;
 }
 
 export interface InboundVerifierSettings {
@@ -594,10 +738,39 @@ export function createInboundVerifier(
       }),
     );
   }
-  if (options.jwt && (options.jwt.secret || options.jwt.publicKey)) {
+  const jwt = options.jwt;
+  if (jwt && (jwt.provider === "supabase" || jwt.supabaseUrl !== undefined)) {
+    verifiers.push(
+      createSupabaseJwtVerifier({
+        ...(jwt.supabaseUrl !== undefined
+          ? { supabaseUrl: jwt.supabaseUrl }
+          : {}),
+        ...(jwt.jwksUri !== undefined ? { jwksUri: jwt.jwksUri } : {}),
+        ...(jwt.jwksCacheTtlMs !== undefined
+          ? { jwksCacheTtlMs: jwt.jwksCacheTtlMs }
+          : {}),
+        ...(jwt.fetchJwks !== undefined ? { fetchJwks: jwt.fetchJwks } : {}),
+        ...(jwt.issuer !== undefined ? { issuer: jwt.issuer } : {}),
+        ...(jwt.audience !== undefined ? { audience: jwt.audience } : {}),
+        ...(jwt.clockToleranceSeconds !== undefined
+          ? { clockToleranceSeconds: jwt.clockToleranceSeconds }
+          : {}),
+        ...(jwt.tenantClaim !== undefined
+          ? { tenantClaim: jwt.tenantClaim }
+          : {}),
+        ...(settings?.fallbackTenantId !== undefined
+          ? { fallbackTenantId: settings.fallbackTenantId }
+          : {}),
+        ...(jwt.mapClaims !== undefined ? { mapClaims: jwt.mapClaims } : {}),
+      }),
+    );
+  } else if (
+    jwt &&
+    (jwt.secret || jwt.publicKey || jwt.jwksUri !== undefined)
+  ) {
     verifiers.push(
       createJwtVerifier({
-        ...options.jwt,
+        ...jwt,
         ...(settings?.fallbackTenantId !== undefined
           ? { fallbackTenantId: settings.fallbackTenantId }
           : {}),
