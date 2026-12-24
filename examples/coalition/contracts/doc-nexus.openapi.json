@@ -1,0 +1,1106 @@
+{
+  "components": {
+    "schemas": {
+      "ChunkResult": {
+        "properties": {
+          "chunk_id": {
+            "description": "Unique chunk identifier",
+            "title": "Chunk Id",
+            "type": "string"
+          },
+          "document_id": {
+            "description": "Source document identifier",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "end_char": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end offset in canonical source text",
+            "title": "End Char"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Associated chunk metadata (tenant_id, product_id, subject, page_number, filename, heading_path, etc.)",
+            "title": "Metadata",
+            "type": "object"
+          },
+          "score": {
+            "description": "Ranking score (cross-encoder rerank score when available, otherwise retrieval score)",
+            "title": "Score",
+            "type": "number"
+          },
+          "source_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the original uploaded document bytes",
+            "title": "Source Sha256"
+          },
+          "start_char": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive start offset in canonical source text",
+            "title": "Start Char"
+          },
+          "text": {
+            "description": "Exact source-text slice for this chunk",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": ["chunk_id", "document_id", "score", "text"],
+        "title": "ChunkResult",
+        "type": "object"
+      },
+      "DocumentListResponse": {
+        "properties": {
+          "documents": {
+            "description": "List of documents",
+            "items": {
+              "$ref": "#/components/schemas/DocumentResponse"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "tenant_id": {
+            "description": "Tenant owner ID",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "description": "Total documents matching criteria",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": ["tenant_id"],
+        "title": "DocumentListResponse",
+        "type": "object"
+      },
+      "DocumentResponse": {
+        "properties": {
+          "chunk_count": {
+            "default": 0,
+            "description": "Number of indexed vector chunks",
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "content_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the original uploaded document bytes",
+            "title": "Content Sha256"
+          },
+          "content_type": {
+            "description": "MIME content type",
+            "title": "Content Type",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Timestamp when document was uploaded",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "extracted_text_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the canonical extracted source text",
+            "title": "Extracted Text Sha256"
+          },
+          "file_size": {
+            "default": 0,
+            "description": "File size in bytes",
+            "title": "File Size",
+            "type": "integer"
+          },
+          "filename": {
+            "description": "Original file name",
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique document UUID",
+            "title": "Id",
+            "type": "string"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Custom metadata attributes",
+            "title": "Metadata"
+          },
+          "product_id": {
+            "description": "Product scope ID",
+            "title": "Product Id",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional subject classification",
+            "title": "Subject"
+          },
+          "tenant_id": {
+            "description": "Tenant owner ID",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "product_id",
+          "filename",
+          "content_type",
+          "created_at"
+        ],
+        "title": "DocumentResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "IngestResponse": {
+        "properties": {
+          "created_at": {
+            "description": "Timestamp when job was enqueued",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "document_id": {
+            "description": "Created document ID",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "filename": {
+            "description": "Original filename",
+            "title": "Filename",
+            "type": "string"
+          },
+          "job_id": {
+            "description": "Unique asynchronous job identifier",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "product_id": {
+            "description": "Product ID scope",
+            "title": "Product Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "Job status: pending, processing, completed, failed",
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant ID",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "document_id",
+          "tenant_id",
+          "product_id",
+          "filename",
+          "created_at"
+        ],
+        "title": "IngestResponse",
+        "type": "object"
+      },
+      "IngestUrlRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content_type": {
+            "description": "Optional content-type override",
+            "type": "string"
+          },
+          "filename": {
+            "description": "Optional filename override (derived from URL when omitted)",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Optional metadata object",
+            "type": "object"
+          },
+          "product_id": {
+            "description": "Product scope (can also be passed via X-Product-ID)",
+            "type": "string"
+          },
+          "source_url": {
+            "description": "Signed document URL to download and ingest",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Optional document subject (e.g. billing, api)",
+            "type": "string"
+          },
+          "trigger_type": {
+            "default": "background",
+            "description": "Task execution mode",
+            "enum": ["background", "async", "celery"],
+            "type": "string"
+          }
+        },
+        "required": ["source_url"],
+        "title": "IngestUrlRequest",
+        "type": "object"
+      },
+      "JobStatusResponse": {
+        "properties": {
+          "chunks_created": {
+            "default": 0,
+            "description": "Total chunks ingested into vector store",
+            "title": "Chunks Created",
+            "type": "integer"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Job completion timestamp",
+            "title": "Completed At"
+          },
+          "created_at": {
+            "description": "Job created timestamp",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "document_id": {
+            "description": "Target document ID",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error details if status is failed",
+            "title": "Error Message"
+          },
+          "job_id": {
+            "description": "Job identifier",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "product_id": {
+            "description": "Product ID",
+            "title": "Product Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "Current job status: pending, processing, completed, failed",
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant ID",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "document_id",
+          "tenant_id",
+          "product_id",
+          "created_at"
+        ],
+        "title": "JobStatusResponse",
+        "type": "object"
+      },
+      "QueryFilters": {
+        "properties": {
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Restrict search to specific document IDs",
+            "title": "Document Ids"
+          },
+          "product_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by specific product_id (scoped within the tenant)",
+            "title": "Product Id"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by specific subject (e.g. 'billing', 'api-reference')",
+            "title": "Subject"
+          }
+        },
+        "title": "QueryFilters",
+        "type": "object"
+      },
+      "QueryRequest": {
+        "properties": {
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QueryFilters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional metadata filters for narrowing the query"
+          },
+          "min_confidence": {
+            "default": 0.35,
+            "description": "Minimum confidence threshold for verbatim claims",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Confidence",
+            "type": "number"
+          },
+          "query": {
+            "description": "The search query text",
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "top_claims": {
+            "default": 3,
+            "description": "Maximum number of verbatim claims to return",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Top Claims",
+            "type": "integer"
+          },
+          "top_k": {
+            "default": 5,
+            "description": "Maximum number of relevant chunks to return",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Top K",
+            "type": "integer"
+          }
+        },
+        "required": ["query"],
+        "title": "QueryRequest",
+        "type": "object"
+      },
+      "QueryResponse": {
+        "properties": {
+          "abstained": {
+            "default": false,
+            "description": "Whether the query was abstained due to low confidence",
+            "title": "Abstained",
+            "type": "boolean"
+          },
+          "claims": {
+            "description": "Verbatim claims extracted directly from documents answering the query without LLM alterations",
+            "items": {
+              "$ref": "#/components/schemas/VerbatimClaim"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Max confidence score across candidates",
+            "title": "Confidence Score"
+          },
+          "query": {
+            "description": "The query string that was searched",
+            "title": "Query",
+            "type": "string"
+          },
+          "results": {
+            "description": "Ranked matching chunks",
+            "items": {
+              "$ref": "#/components/schemas/ChunkResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "tenant_id": {
+            "description": "Tenant ID under which search was executed",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "total_results": {
+            "default": 0,
+            "description": "Total matching chunks returned",
+            "title": "Total Results",
+            "type": "integer"
+          }
+        },
+        "required": ["query", "tenant_id"],
+        "title": "QueryResponse",
+        "type": "object"
+      },
+      "SpanResponse": {
+        "properties": {
+          "document_id": {
+            "description": "Source document identifier",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "end_char": {
+            "description": "Exclusive end offset in canonical source text",
+            "title": "End Char",
+            "type": "integer"
+          },
+          "extracted_text_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the canonical extracted source text",
+            "title": "Extracted Text Sha256"
+          },
+          "source_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the original uploaded document bytes",
+            "title": "Source Sha256"
+          },
+          "span_sha256": {
+            "description": "SHA-256 of the returned text slice",
+            "title": "Span Sha256",
+            "type": "string"
+          },
+          "start_char": {
+            "description": "Inclusive start offset in canonical source text",
+            "title": "Start Char",
+            "type": "integer"
+          },
+          "tenant_id": {
+            "description": "Tenant owner ID",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "text": {
+            "description": "Exact canonical source text slice",
+            "title": "Text",
+            "type": "string"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True/False when expected_sha256 was supplied, otherwise null",
+            "title": "Verified"
+          }
+        },
+        "required": [
+          "document_id",
+          "tenant_id",
+          "start_char",
+          "end_char",
+          "text",
+          "span_sha256"
+        ],
+        "title": "SpanResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": ["loc", "msg", "type"],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerbatimClaim": {
+        "properties": {
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Originating chunk identifier",
+            "title": "Chunk Id"
+          },
+          "confidence_score": {
+            "description": "Relevance and grounding score",
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "document_id": {
+            "description": "Source document identifier",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "end_char": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end offset of the claim in canonical source text",
+            "title": "End Char"
+          },
+          "exact_claim": {
+            "description": "Verbatim claim sentence directly from the source document",
+            "title": "Exact Claim",
+            "type": "string"
+          },
+          "filename": {
+            "default": "",
+            "description": "Source filename",
+            "title": "Filename",
+            "type": "string"
+          },
+          "heading_path": {
+            "description": "Hierarchical heading breadcrumbs (e.g. ['Guide', 'Installation'])",
+            "items": {
+              "type": "string"
+            },
+            "title": "Heading Path",
+            "type": "array"
+          },
+          "section_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Immediate section heading of the claim",
+            "title": "Section Heading"
+          },
+          "source_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the original uploaded document bytes",
+            "title": "Source Sha256"
+          },
+          "start_char": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive start offset of the claim in canonical source text",
+            "title": "Start Char"
+          },
+          "surrounding_context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Context window surrounding the verbatim claim in the chunk",
+            "title": "Surrounding Context"
+          }
+        },
+        "required": ["exact_claim", "document_id", "confidence_score"],
+        "title": "VerbatimClaim",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Multi-tenant document ingestion and retrieval API service with vector isolation by tenant, product, and subject.",
+    "title": "doc-nexus",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/documents": {
+      "get": {
+        "description": "List documents belonging to the authenticated tenant, optionally filtered by product_id or subject.",
+        "operationId": "list_documents_api_v1_documents_get",
+        "parameters": [
+          {
+            "description": "Filter by product_id (falls back to X-Product-ID)",
+            "in": "query",
+            "name": "product_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by product_id (falls back to X-Product-ID)",
+              "title": "Product Id"
+            }
+          },
+          {
+            "description": "Filter by subject classification",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by subject classification",
+              "title": "Subject"
+            }
+          },
+          {
+            "description": "Page limit",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Page limit",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page offset",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Page offset",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List ingested documents",
+        "tags": ["Documents"]
+      }
+    },
+    "/api/v1/documents/{document_id}": {
+      "delete": {
+        "description": "Deletes a document from SQL and cascades removal of all its chunks in Qdrant.",
+        "operationId": "delete_document_api_v1_documents__document_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a document",
+        "tags": ["Documents"]
+      }
+    },
+    "/api/v1/documents/{document_id}/span": {
+      "get": {
+        "description": "Return the exact canonical source text at [start_char, end_char) and its SHA-256 so clients can independently verify verbatim claims.",
+        "operationId": "get_document_span_api_v1_documents__document_id__span_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive start character offset",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "Inclusive start character offset",
+              "minimum": 0,
+              "title": "Start",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Exclusive end character offset",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Exclusive end character offset",
+              "minimum": 1,
+              "title": "End",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional expected SHA-256 of the returned span text",
+            "in": "query",
+            "name": "expected_sha256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional expected SHA-256 of the returned span text",
+              "title": "Expected Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify an exact source span",
+        "tags": ["Documents"]
+      }
+    },
+    "/api/v1/ingest": {
+      "post": {
+        "description": "Accepts a signed document URL (PDF, MD, HTML, TXT), downloads it server-side, and enqueues background processing. Returns a job ID.",
+        "operationId": "ingest_document_api_v1_ingest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestUrlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ingest a document from a signed URL",
+        "tags": ["Ingestion"]
+      }
+    },
+    "/api/v1/query": {
+      "post": {
+        "description": "Search across indexed document chunks strictly isolated by tenant and product/subject filters.",
+        "operationId": "query_documents_api_v1_query_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Query documents with multi-tenant isolation",
+        "tags": ["Query"]
+      }
+    },
+    "/api/v1/status/{job_id}": {
+      "get": {
+        "description": "Check the current progress of a document ingestion job for the authenticated tenant.",
+        "operationId": "get_job_status_api_v1_status__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get status of an ingestion job",
+        "tags": ["Ingestion"]
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://doc-nexus.example.com"
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "id": "nexestate-ops",
+  "maxTools": 9,
+  "source": {
+    "contractName": "nexestate",
+    "destinationPolicy": {
+      "allowInsecureHttp": false,
+      "allowedHosts": ["nexestate.example.com"],
+      "baseUrl": "https://nexestate.example.com"
+    },
+    "limits": {
+      "maxRedirects": 0,
+      "maxRequestBytes": 262144,
+      "maxResponseBytes": 1048576,
+      "timeoutMs": 15000
+    },
+    "spec": "../contracts/nexestate.openapi.json"
+  },
+  "tenantId": "coalition",
+  "tools": [
+    {
+      "contract": "nexestate",
+      "description": "List leases for the authenticated organization.",
+      "name": "list_leases",
+      "tool": "LeasesController_findAll_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Get the rent arrears summary across upcoming and overdue charges.",
+      "name": "get_arrears_summary",
+      "tool": "RentController_getSummary_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Get the lodge operations summary.",
+      "name": "get_lodge_summary",
+      "tool": "LodgeController_getSummary_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Get the dormitory operations summary.",
+      "name": "get_dormitory_summary",
+      "tool": "DormitoryController_getSummary_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Get the cafe/POS daily summary for a business.",
+      "name": "get_cafe_daily_summary",
+      "tool": "PosController_getDailySummary_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "List inventory products for a business.",
+      "name": "list_inventory_products",
+      "tool": "InventoryController_getProducts_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Get the low-stock inventory summary for a business.",
+      "name": "get_inventory_low_stock",
+      "tool": "InventoryController_getLowStockProducts_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Create a maintenance ticket draft/proposal.",
+      "name": "create_maintenance_ticket",
+      "tool": "MaintenanceController_create_v1"
+    },
+    {
+      "contract": "nexestate",
+      "description": "Create a lease draft/proposal.",
+      "name": "create_lease_draft",
+      "tool": "LeasesController_create_v1"
+    }
+  ]
+}
