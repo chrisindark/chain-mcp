@@ -1,14 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildApp,
   CORRELATION_ID_HEADER,
+  createAuthenticatorFromVerifier,
+  createSupabaseAuthenticator,
   createUnconfiguredAuthenticator,
   getCorrelationId,
   getRequestId,
   inferDatabaseSsl,
   loadApiConfig,
   RepositoryConflictError,
+  RepositoryForbiddenError,
+  RepositoryNotFoundError,
   REQUEST_ID_HEADER,
   resolveBundleDestination,
   resolveCorrelationId,
@@ -21,10 +26,28 @@ import {
   type ContractRecord,
   type ContractRevisionRecord,
   type RequestAuthenticator,
+  type TenantInviteRecord,
+  type TenantMemberRecord,
   type TenantRecord,
+  type TenantRole,
 } from "../src/index.js";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
+
+function signTestRs256(
+  payload: Record<string, unknown>,
+  privateKey: KeyObject,
+  kid: string,
+): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT", kid }),
+  ).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${body}`);
+  const signature = signer.sign(privateKey).toString("base64url");
+  return `${header}.${body}.${signature}`;
+}
 const USER_B = "22222222-2222-4222-8222-222222222222";
 
 const PETSTORE_SPEC = JSON.stringify({
@@ -96,7 +119,8 @@ const BILLING_SPEC = JSON.stringify({
 function createMemoryRepository(): ApiRepository {
   let seq = 1;
   const tenants: Array<TenantRecord & { ownerId: string }> = [];
-  const memberships: Array<{ tenantId: number; userId: string }> = [];
+  const memberships: Array<TenantMemberRecord> = [];
+  const invites: Array<TenantInviteRecord & { tokenHash: string }> = [];
   const contracts: ContractRecord[] = [];
   const contractRevisions: ContractRevisionRecord[] = [];
   const bundles: BundleRecord[] = [];
@@ -104,20 +128,25 @@ function createMemoryRepository(): ApiRepository {
 
   return {
     async listTenantsForUser(userId) {
-      const allowed = new Set(
-        memberships.filter((m) => m.userId === userId).map((m) => m.tenantId),
-      );
-      return tenants.filter((t) => allowed.has(t.id));
+      const result: TenantRecord[] = [];
+      for (const m of memberships) {
+        if (m.userId !== userId) continue;
+        const tenant = tenants.find((t) => t.id === m.tenantId);
+        if (tenant) {
+          result.push({ ...tenant, role: m.role });
+        }
+      }
+      return result;
     },
     async findTenantForUser(userId, slug) {
       const tenant = tenants.find((t) => t.slug === slug);
       if (!tenant) return undefined;
-      const member = memberships.some(
+      const member = memberships.find(
         (m) => m.tenantId === tenant.id && m.userId === userId,
       );
-      return member ? tenant : undefined;
+      return member ? { ...tenant, role: member.role } : undefined;
     },
-    async createTenant({ userId, slug, name }) {
+    async createTenant({ userId, email, slug, name }) {
       if (tenants.some((t) => t.slug === slug)) {
         throw new RepositoryConflictError(
           `Tenant slug '${slug}' is already taken`,
@@ -134,8 +163,204 @@ function createMemoryRepository(): ApiRepository {
         updatedAt: now,
       };
       tenants.push(tenant);
-      memberships.push({ tenantId: tenant.id, userId });
+      memberships.push({
+        id: seq++,
+        tenantId: tenant.id,
+        userId,
+        ...(email ? { email: email.toLowerCase() } : {}),
+        role: "owner",
+        createdAt: now,
+      });
       return tenant;
+    },
+    async listTenantMembers(_userId, tenantId) {
+      return memberships.filter((m) => m.tenantId === tenantId);
+    },
+    async updateTenantMemberRole({ tenantId, memberId, role }) {
+      const idx = memberships.findIndex(
+        (m) => m.tenantId === tenantId && m.id === memberId,
+      );
+      const target = memberships[idx];
+      if (!target) {
+        throw new RepositoryNotFoundError("Organization member not found");
+      }
+      if (target.role === "owner" && role !== "owner") {
+        const owners = memberships.filter(
+          (m) => m.tenantId === tenantId && m.role === "owner",
+        );
+        if (owners.length <= 1) {
+          throw new RepositoryConflictError(
+            "Cannot demote the last owner of an organization",
+          );
+        }
+      }
+      const updated: TenantMemberRecord = {
+        ...target,
+        role: role as TenantRole,
+      };
+      memberships[idx] = updated;
+      return updated;
+    },
+    async removeTenantMember({ tenantId, memberId }) {
+      const idx = memberships.findIndex(
+        (m) => m.tenantId === tenantId && m.id === memberId,
+      );
+      const target = memberships[idx];
+      if (!target) return false;
+      if (target.role === "owner") {
+        const owners = memberships.filter(
+          (m) => m.tenantId === tenantId && m.role === "owner",
+        );
+        if (owners.length <= 1) {
+          throw new RepositoryConflictError(
+            "Cannot remove the last owner of an organization",
+          );
+        }
+      }
+      memberships.splice(idx, 1);
+      return true;
+    },
+    async listPendingInvites(_userId, tenantId) {
+      return invites
+        .filter(
+          (i) =>
+            i.tenantId === tenantId &&
+            !i.acceptedAt &&
+            !i.revokedAt &&
+            new Date(i.expiresAt).getTime() > Date.now(),
+        )
+        .map((invite) => ({
+          id: invite.id,
+          tenantId: invite.tenantId,
+          email: invite.email,
+          role: invite.role,
+          invitedBy: invite.invitedBy,
+          expiresAt: invite.expiresAt,
+          ...(invite.acceptedAt ? { acceptedAt: invite.acceptedAt } : {}),
+          ...(invite.revokedAt ? { revokedAt: invite.revokedAt } : {}),
+          createdAt: invite.createdAt,
+        }));
+    },
+    async createTenantInvite({
+      userId,
+      tenantId,
+      email,
+      role,
+      tokenHash,
+      expiresAt,
+    }) {
+      const normalized = email.trim().toLowerCase();
+      for (let index = 0; index < invites.length; index += 1) {
+        const existing = invites[index]!;
+        if (
+          existing.tenantId === tenantId &&
+          existing.email.toLowerCase() === normalized &&
+          !existing.acceptedAt &&
+          !existing.revokedAt &&
+          new Date(existing.expiresAt).getTime() <= Date.now()
+        ) {
+          invites[index] = {
+            ...existing,
+            revokedAt: new Date().toISOString(),
+          };
+        }
+      }
+      if (
+        memberships.some(
+          (m) =>
+            m.tenantId === tenantId && m.email?.toLowerCase() === normalized,
+        )
+      ) {
+        throw new RepositoryConflictError(
+          `${normalized} is already a member of this organization`,
+        );
+      }
+      if (
+        invites.some(
+          (i) =>
+            i.tenantId === tenantId &&
+            i.email.toLowerCase() === normalized &&
+            !i.acceptedAt &&
+            !i.revokedAt,
+        )
+      ) {
+        throw new RepositoryConflictError(
+          `A pending invite already exists for ${normalized}`,
+        );
+      }
+      const record = {
+        id: seq++,
+        tenantId,
+        email: normalized,
+        role,
+        tokenHash,
+        invitedBy: userId,
+        expiresAt,
+        createdAt: new Date().toISOString(),
+      };
+      invites.push(record);
+      return {
+        id: record.id,
+        tenantId: record.tenantId,
+        email: record.email,
+        role: record.role,
+        invitedBy: record.invitedBy,
+        expiresAt: record.expiresAt,
+        createdAt: record.createdAt,
+      };
+    },
+    async revokeTenantInvite({ tenantId, inviteId }) {
+      const idx = invites.findIndex(
+        (i) =>
+          i.tenantId === tenantId &&
+          i.id === inviteId &&
+          !i.acceptedAt &&
+          !i.revokedAt,
+      );
+      if (idx === -1) return false;
+      invites[idx] = { ...invites[idx]!, revokedAt: new Date().toISOString() };
+      return true;
+    },
+    async acceptTenantInvite({ userId, email, tokenHash }) {
+      const idx = invites.findIndex((i) => i.tokenHash === tokenHash);
+      const invite = invites[idx];
+      if (!invite) {
+        throw new RepositoryNotFoundError("Invite not found or invalid");
+      }
+      if (invite.revokedAt) {
+        throw new RepositoryConflictError("This invite has been revoked");
+      }
+      if (invite.acceptedAt) {
+        throw new RepositoryConflictError(
+          "This invite has already been accepted",
+        );
+      }
+      if (new Date(invite.expiresAt).getTime() <= Date.now()) {
+        throw new RepositoryConflictError("This invite has expired");
+      }
+      if (invite.email.toLowerCase() !== email.trim().toLowerCase()) {
+        throw new RepositoryForbiddenError(
+          "This invite was issued for a different email address",
+        );
+      }
+      const tenant = tenants.find((t) => t.id === invite.tenantId)!;
+      const now = new Date().toISOString();
+      let member = memberships.find(
+        (m) => m.tenantId === tenant.id && m.userId === userId,
+      );
+      if (!member) {
+        member = {
+          id: seq++,
+          tenantId: tenant.id,
+          userId,
+          email: email.trim().toLowerCase(),
+          role: invite.role,
+          createdAt: now,
+        };
+        memberships.push(member);
+      }
+      invites[idx] = { ...invite, acceptedAt: now };
+      return { tenant: { ...tenant, role: member.role }, member };
     },
     async listContracts(_userId, tenantId) {
       return contracts
@@ -1097,6 +1322,335 @@ describe("@chainmcp/api correlation and request ids", () => {
       expect(getRequestId()).toBeUndefined();
     } finally {
       await app.close();
+    }
+  });
+
+  it("supports organization invites, role management, leaving, and last-owner protection", async () => {
+    const repository = createMemoryRepository();
+    const users = new Map([
+      ["user-a", { id: USER_A, email: "user-a@example.com" }],
+      ["user-b", { id: USER_B, email: "user-b@example.com" }],
+    ]);
+    const authenticator: RequestAuthenticator = {
+      async authenticate(request) {
+        const raw = request.headers.authorization;
+        const auth = Array.isArray(raw) ? (raw[0] ?? "") : (raw ?? "");
+        const match = auth.match(/^Bearer\s+(.+)$/i);
+        return match ? users.get(match[1]!) : undefined;
+      },
+    };
+    const app = await buildApp({
+      repository,
+      authenticator,
+      allowedOrigins: ["http://localhost:3000"],
+      rateLimitMax: false,
+    });
+
+    try {
+      // User A creates org
+      const orgRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants",
+        headers: { authorization: "Bearer user-a" },
+        payload: { slug: "acme-team", name: "Acme Team" },
+      });
+      expect(orgRes.statusCode).toBe(201);
+
+      // Owner cannot be removed or demoted when they are the last owner
+      const initialMembersRes = await app.inject({
+        method: "GET",
+        url: "/api/v1/tenants/acme-team/members",
+        headers: { authorization: "Bearer user-a" },
+      });
+      expect(initialMembersRes.statusCode).toBe(200);
+      const initialMembers = initialMembersRes.json().members as Array<{
+        id: number;
+        role: string;
+        email?: string;
+      }>;
+      expect(initialMembers).toHaveLength(1);
+      expect(initialMembers[0]?.email).toBe("user-a@example.com");
+      const ownerMemberId = initialMembers[0]!.id;
+
+      const demoteLastOwner = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/tenants/acme-team/members/${ownerMemberId}`,
+        headers: { authorization: "Bearer user-a" },
+        payload: { role: "member" },
+      });
+      expect(demoteLastOwner.statusCode).toBe(409);
+
+      const removeLastOwner = await app.inject({
+        method: "DELETE",
+        url: `/api/v1/tenants/acme-team/members/${ownerMemberId}`,
+        headers: { authorization: "Bearer user-a" },
+      });
+      expect(removeLastOwner.statusCode).toBe(409);
+
+      // User A invites User B as member
+      const inviteRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-team/invites",
+        headers: { authorization: "Bearer user-a" },
+        payload: { email: "user-b@example.com", role: "member" },
+      });
+      expect(inviteRes.statusCode).toBe(201);
+      const { token } = inviteRes.json() as { token: string };
+      expect(token.length).toBeGreaterThan(20);
+
+      // Wrong user cannot accept User B's invite
+      const wrongUserAccept = await app.inject({
+        method: "POST",
+        url: "/api/v1/invites/accept",
+        headers: { authorization: "Bearer user-a" },
+        payload: { token },
+      });
+      expect(wrongUserAccept.statusCode).toBe(403);
+
+      // User B accepts invite
+      const acceptRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/invites/accept",
+        headers: { authorization: "Bearer user-b" },
+        payload: { token },
+      });
+      expect(acceptRes.statusCode).toBe(200);
+      expect(acceptRes.json().tenant.slug).toBe("acme-team");
+      expect(acceptRes.json().member.role).toBe("member");
+
+      // Member sees members list but NOT pending invites
+      const memberView = await app.inject({
+        method: "GET",
+        url: "/api/v1/tenants/acme-team/members",
+        headers: { authorization: "Bearer user-b" },
+      });
+      expect(memberView.statusCode).toBe(200);
+      expect(memberView.json().members).toHaveLength(2);
+      expect(memberView.json().invites).toHaveLength(0);
+
+      // Member cannot invite or change roles
+      const memberInvite = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-team/invites",
+        headers: { authorization: "Bearer user-b" },
+        payload: { email: "user-c@example.com", role: "member" },
+      });
+      expect(memberInvite.statusCode).toBe(403);
+
+      // Owner promotes User B to admin
+      const memberBId = (
+        memberView.json().members as Array<{ id: number; email?: string }>
+      ).find((m) => m.email === "user-b@example.com")!.id;
+      const promoteRes = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/tenants/acme-team/members/${memberBId}`,
+        headers: { authorization: "Bearer user-a" },
+        payload: { role: "admin" },
+      });
+      expect(promoteRes.statusCode).toBe(200);
+      expect(promoteRes.json().member.role).toBe("admin");
+
+      // Admin cannot invite another admin, but can invite a member and revoke it
+      const adminInviteAdmin = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-team/invites",
+        headers: { authorization: "Bearer user-b" },
+        payload: { email: "user-c@example.com", role: "admin" },
+      });
+      expect(adminInviteAdmin.statusCode).toBe(403);
+
+      const adminInviteMember = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-team/invites",
+        headers: { authorization: "Bearer user-b" },
+        payload: { email: "user-c@example.com", role: "member" },
+      });
+      expect(adminInviteMember.statusCode).toBe(201);
+      const revokeId = adminInviteMember.json().invite.id as number;
+      const revokeToken = adminInviteMember.json().token as string;
+
+      const revokeRes = await app.inject({
+        method: "DELETE",
+        url: `/api/v1/tenants/acme-team/invites/${revokeId}`,
+        headers: { authorization: "Bearer user-b" },
+      });
+      expect(revokeRes.statusCode).toBe(200);
+
+      // Revoked invite cannot be accepted
+      const revokedAccept = await app.inject({
+        method: "POST",
+        url: "/api/v1/invites/accept",
+        headers: { authorization: "Bearer user-b" },
+        payload: { token: revokeToken },
+      });
+      expect(revokedAccept.statusCode).toBe(409);
+
+      // User B leaves the org
+      const leaveRes = await app.inject({
+        method: "DELETE",
+        url: `/api/v1/tenants/acme-team/members/${memberBId}`,
+        headers: { authorization: "Bearer user-b" },
+      });
+      expect(leaveRes.statusCode).toBe(200);
+
+      // User B no longer sees the org
+      const listB = await app.inject({
+        method: "GET",
+        url: "/api/v1/tenants",
+        headers: { authorization: "Bearer user-b" },
+      });
+      expect(listB.statusCode).toBe(200);
+      expect(listB.json().tenants).toHaveLength(0);
+    } finally {
+      await app.close();
+    }
+  });
+});
+describe("@chainmcp/api organization invite edge cases", () => {
+  it("propagates verified email from a principal into AuthenticatedUser", async () => {
+    const authenticator = createAuthenticatorFromVerifier({
+      async verify() {
+        return {
+          context: {
+            requestId: "inbound-test",
+            tenantId: `user:${USER_A}`,
+            principal: {
+              id: USER_A,
+              scopes: [],
+              attributes: { email: "User-A@Example.com" },
+            },
+          },
+        };
+      },
+    });
+
+    await expect(
+      authenticator.authenticate({
+        headers: { authorization: "Bearer verified-token" },
+        url: "/api/v1/me",
+        method: "GET",
+      }),
+    ).resolves.toEqual({
+      id: USER_A,
+      email: "user-a@example.com",
+    });
+  });
+
+  it("extracts the verified email from a Supabase JWT into AuthenticatedUser", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+    });
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid: "test-key" };
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const token = signTestRs256(
+      {
+        sub: USER_A,
+        email: "User-A@Example.com",
+        iss: "https://proj.supabase.co/auth/v1",
+        aud: "authenticated",
+        exp: nowSeconds + 300,
+      },
+      privateKey,
+      "test-key",
+    );
+    const authenticator = createSupabaseAuthenticator(
+      {
+        supabaseUrl: "https://proj.supabase.co",
+        supabaseJwtAudience: "authenticated",
+      },
+      {
+        fetchJwks: async () => ({ keys: [jwk] }),
+      },
+    );
+
+    await expect(
+      authenticator.authenticate({
+        headers: { authorization: `Bearer ${token}` },
+        url: "/api/v1/me",
+        method: "GET",
+      }),
+    ).resolves.toEqual({
+      id: USER_A,
+      email: "user-a@example.com",
+    });
+  });
+
+  it("allows re-inviting an email after the previous invite expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const repository = createMemoryRepository();
+    const users = new Map([
+      ["user-a", { id: USER_A, email: "user-a@example.com" }],
+      ["user-b", { id: USER_B, email: "user-b@example.com" }],
+    ]);
+    const authenticator: RequestAuthenticator = {
+      async authenticate(request) {
+        const raw = request.headers.authorization;
+        const auth = Array.isArray(raw) ? (raw[0] ?? "") : (raw ?? "");
+        const match = auth.match(/^Bearer\s+(.+)$/i);
+        return match ? users.get(match[1]!) : undefined;
+      },
+    };
+    const app = await buildApp({
+      repository,
+      authenticator,
+      allowedOrigins: ["http://localhost:3000"],
+      rateLimitMax: false,
+    });
+
+    try {
+      await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants",
+        headers: { authorization: "Bearer user-a" },
+        payload: { slug: "acme-expiry", name: "Acme Expiry" },
+      });
+
+      const firstInvite = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-expiry/invites",
+        headers: { authorization: "Bearer user-a" },
+        payload: { email: "user-b@example.com", role: "member" },
+      });
+      expect(firstInvite.statusCode).toBe(201);
+      const firstToken = firstInvite.json().token as string;
+
+      vi.advanceTimersByTime(8 * 24 * 60 * 60 * 1000);
+
+      const secondInvite = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme-expiry/invites",
+        headers: { authorization: "Bearer user-a" },
+        payload: { email: "user-b@example.com", role: "member" },
+      });
+      expect(secondInvite.statusCode).toBe(201);
+      const secondToken = secondInvite.json().token as string;
+      expect(secondToken).not.toBe(firstToken);
+
+      const pending = await app.inject({
+        method: "GET",
+        url: "/api/v1/tenants/acme-expiry/members",
+        headers: { authorization: "Bearer user-a" },
+      });
+      expect(pending.json().invites).toHaveLength(1);
+
+      const expiredAccept = await app.inject({
+        method: "POST",
+        url: "/api/v1/invites/accept",
+        headers: { authorization: "Bearer user-b" },
+        payload: { token: firstToken },
+      });
+      expect(expiredAccept.statusCode).toBe(409);
+
+      const freshAccept = await app.inject({
+        method: "POST",
+        url: "/api/v1/invites/accept",
+        headers: { authorization: "Bearer user-b" },
+        payload: { token: secondToken },
+      });
+      expect(freshAccept.statusCode).toBe(200);
+    } finally {
+      await app.close();
+      vi.useRealTimers();
     }
   });
 });

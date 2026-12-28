@@ -14,6 +14,9 @@ import type {
   CompiledToolSummary,
   ContractRecord,
   ContractRevisionRecord,
+  InviteRole,
+  TenantInviteRecord,
+  TenantMemberRecord,
   TenantRecord,
   TenantRole,
 } from "./types.js";
@@ -24,6 +27,33 @@ export class RepositoryConflictError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RepositoryConflictError";
+  }
+}
+
+export class RepositoryNotFoundError extends Error {
+  public readonly code = "NOT_FOUND";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "RepositoryNotFoundError";
+  }
+}
+
+export class RepositoryForbiddenError extends Error {
+  public readonly code = "FORBIDDEN";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "RepositoryForbiddenError";
+  }
+}
+
+export class RepositoryValidationError extends Error {
+  public readonly code = "INVALID_REQUEST";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "RepositoryValidationError";
   }
 }
 
@@ -40,6 +70,31 @@ function mapTenantRow(row: Record<string, unknown>): TenantRecord {
     role: String(row.role) as TenantRole,
     createdAt: isoString(row.created_at),
     updatedAt: isoString(row.updated_at),
+  };
+}
+
+function mapTenantMemberRow(row: Record<string, unknown>): TenantMemberRecord {
+  return {
+    id: Number(row.id),
+    tenantId: Number(row.tenant_id),
+    userId: String(row.user_id),
+    ...(typeof row.email === "string" ? { email: row.email } : {}),
+    role: String(row.role) as TenantRole,
+    createdAt: isoString(row.created_at),
+  };
+}
+
+function mapTenantInviteRow(row: Record<string, unknown>): TenantInviteRecord {
+  return {
+    id: Number(row.id),
+    tenantId: Number(row.tenant_id),
+    email: String(row.email),
+    role: String(row.role) as InviteRole,
+    invitedBy: String(row.invited_by),
+    expiresAt: isoString(row.expires_at),
+    ...(row.accepted_at ? { acceptedAt: isoString(row.accepted_at) } : {}),
+    ...(row.revoked_at ? { revokedAt: isoString(row.revoked_at) } : {}),
+    createdAt: isoString(row.created_at),
   };
 }
 
@@ -263,6 +318,7 @@ export class PostgresApiRepository implements ApiRepository {
 
   async createTenant(input: {
     readonly userId: string;
+    readonly email?: string | undefined;
     readonly slug: string;
     readonly name: string;
   }): Promise<TenantRecord> {
@@ -279,9 +335,9 @@ export class PostgresApiRepository implements ApiRepository {
           throw new Error("Failed to insert tenant");
         }
         await client.query(
-          `INSERT INTO chain_mcp.tenant_members (tenant_id, user_id, role)
-           VALUES ($1, $2, 'owner')`,
-          [tenant.id, input.userId],
+          `INSERT INTO chain_mcp.tenant_members (tenant_id, user_id, role, email)
+           VALUES ($1, $2, 'owner', $3)`,
+          [tenant.id, input.userId, input.email?.toLowerCase() ?? null],
         );
         return mapTenantRow({ ...tenant, role: "owner" });
       });
@@ -293,6 +349,270 @@ export class PostgresApiRepository implements ApiRepository {
       }
       throw error;
     }
+  }
+
+  async listTenantMembers(
+    userId: string,
+    tenantId: number,
+  ): Promise<readonly TenantMemberRecord[]> {
+    return await this.withUserContext(userId, async (client) => {
+      const result = await client.query(
+        `SELECT id, tenant_id, user_id, email, role, created_at
+         FROM chain_mcp.tenant_members
+         WHERE tenant_id = $1
+         ORDER BY
+           CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC,
+           created_at ASC,
+           id ASC`,
+        [tenantId],
+      );
+      return result.rows.map(mapTenantMemberRow);
+    });
+  }
+
+  async updateTenantMemberRole(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly memberId: number;
+    readonly role: TenantRole;
+  }): Promise<TenantMemberRecord> {
+    return await this.withUserContext(input.userId, async (client) => {
+      // Serialize membership mutations per tenant so two concurrent owner
+      // demotions/removals cannot both observe another owner and leave none.
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        input.tenantId,
+      ]);
+      const targetResult = await client.query(
+        `SELECT id, tenant_id, user_id, email, role, created_at
+         FROM chain_mcp.tenant_members
+         WHERE tenant_id = $1 AND id = $2
+         FOR UPDATE`,
+        [input.tenantId, input.memberId],
+      );
+      const target = targetResult.rows[0];
+      if (!target) {
+        throw new RepositoryNotFoundError("Organization member not found");
+      }
+      if (target.role === "owner" && input.role !== "owner") {
+        const ownersResult = await client.query(
+          `SELECT count(*)::int AS cnt
+           FROM chain_mcp.tenant_members
+           WHERE tenant_id = $1 AND role = 'owner'`,
+          [input.tenantId],
+        );
+        if (Number(ownersResult.rows[0]?.cnt ?? 0) <= 1) {
+          throw new RepositoryConflictError(
+            "Cannot demote the last owner of an organization",
+          );
+        }
+      }
+      const updated = await client.query(
+        `UPDATE chain_mcp.tenant_members
+         SET role = $1
+         WHERE tenant_id = $2 AND id = $3
+         RETURNING id, tenant_id, user_id, email, role, created_at`,
+        [input.role, input.tenantId, input.memberId],
+      );
+      return mapTenantMemberRow(updated.rows[0]!);
+    });
+  }
+
+  async removeTenantMember(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly memberId: number;
+  }): Promise<boolean> {
+    return await this.withUserContext(input.userId, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        input.tenantId,
+      ]);
+      const targetResult = await client.query(
+        `SELECT id, role
+         FROM chain_mcp.tenant_members
+         WHERE tenant_id = $1 AND id = $2
+         FOR UPDATE`,
+        [input.tenantId, input.memberId],
+      );
+      const target = targetResult.rows[0];
+      if (!target) {
+        return false;
+      }
+      if (target.role === "owner") {
+        const ownersResult = await client.query(
+          `SELECT count(*)::int AS cnt
+           FROM chain_mcp.tenant_members
+           WHERE tenant_id = $1 AND role = 'owner'`,
+          [input.tenantId],
+        );
+        if (Number(ownersResult.rows[0]?.cnt ?? 0) <= 1) {
+          throw new RepositoryConflictError(
+            "Cannot remove the last owner of an organization",
+          );
+        }
+      }
+      const deleted = await client.query(
+        `DELETE FROM chain_mcp.tenant_members
+         WHERE tenant_id = $1 AND id = $2`,
+        [input.tenantId, input.memberId],
+      );
+      return (deleted.rowCount ?? 0) > 0;
+    });
+  }
+
+  async listPendingInvites(
+    userId: string,
+    tenantId: number,
+  ): Promise<readonly TenantInviteRecord[]> {
+    return await this.withUserContext(userId, async (client) => {
+      const result = await client.query(
+        `SELECT id, tenant_id, email, role, invited_by, expires_at,
+                accepted_at, revoked_at, created_at
+         FROM chain_mcp.tenant_invites
+         WHERE tenant_id = $1
+           AND accepted_at IS NULL
+           AND revoked_at IS NULL
+           AND expires_at > now()
+         ORDER BY created_at DESC, id DESC`,
+        [tenantId],
+      );
+      return result.rows.map(mapTenantInviteRow);
+    });
+  }
+
+  async createTenantInvite(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly email: string;
+    readonly role: InviteRole;
+    readonly tokenHash: string;
+    readonly expiresAt: string;
+  }): Promise<TenantInviteRecord> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    try {
+      return await this.withUserContext(input.userId, async (client) => {
+        await client.query(
+          `UPDATE chain_mcp.tenant_invites
+           SET revoked_at = now()
+           WHERE tenant_id = $1
+             AND lower(email) = $2
+             AND accepted_at IS NULL
+             AND revoked_at IS NULL
+             AND expires_at <= now()`,
+          [input.tenantId, normalizedEmail],
+        );
+        const existingMember = await client.query(
+          `SELECT 1 FROM chain_mcp.tenant_members
+           WHERE tenant_id = $1 AND lower(email) = $2
+           LIMIT 1`,
+          [input.tenantId, normalizedEmail],
+        );
+        if ((existingMember.rowCount ?? 0) > 0) {
+          throw new RepositoryConflictError(
+            `${normalizedEmail} is already a member of this organization`,
+          );
+        }
+        const inserted = await client.query(
+          `INSERT INTO chain_mcp.tenant_invites (
+             tenant_id, email, role, token_hash, invited_by, expires_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id, tenant_id, email, role, invited_by, expires_at,
+                     accepted_at, revoked_at, created_at`,
+          [
+            input.tenantId,
+            normalizedEmail,
+            input.role,
+            input.tokenHash,
+            input.userId,
+            input.expiresAt,
+          ],
+        );
+        return mapTenantInviteRow(inserted.rows[0]!);
+      });
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new RepositoryConflictError(
+          `A pending invite already exists for ${normalizedEmail}`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async revokeTenantInvite(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly inviteId: number;
+  }): Promise<boolean> {
+    return await this.withUserContext(input.userId, async (client) => {
+      const updated = await client.query(
+        `UPDATE chain_mcp.tenant_invites
+         SET revoked_at = now()
+         WHERE tenant_id = $1
+           AND id = $2
+           AND accepted_at IS NULL
+           AND revoked_at IS NULL`,
+        [input.tenantId, input.inviteId],
+      );
+      return (updated.rowCount ?? 0) > 0;
+    });
+  }
+
+  async acceptTenantInvite(input: {
+    readonly userId: string;
+    readonly email: string;
+    readonly tokenHash: string;
+  }): Promise<{
+    readonly tenant: TenantRecord;
+    readonly member: TenantMemberRecord;
+  }> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    return await this.withUserContext(input.userId, async (client) => {
+      const result = await client.query(
+        `SELECT * FROM chain_mcp.accept_tenant_invite($1, $2, $3)`,
+        [input.tokenHash, input.userId, normalizedEmail],
+      );
+      const row = result.rows[0];
+      const outcome = String(row?.outcome ?? "not_found");
+      if (outcome === "not_found") {
+        throw new RepositoryNotFoundError("Invite not found or invalid");
+      }
+      if (outcome === "revoked") {
+        throw new RepositoryConflictError("This invite has been revoked");
+      }
+      if (outcome === "already_accepted") {
+        throw new RepositoryConflictError(
+          "This invite has already been accepted",
+        );
+      }
+      if (outcome === "expired") {
+        throw new RepositoryConflictError("This invite has expired");
+      }
+      if (outcome === "email_mismatch" || outcome === "forbidden") {
+        throw new RepositoryForbiddenError(
+          "This invite was issued for a different email address",
+        );
+      }
+      const member = mapTenantMemberRow({
+        id: row.member_id,
+        tenant_id: row.tenant_id,
+        user_id: row.member_user_id,
+        email: row.member_email,
+        role: row.member_role,
+        created_at: row.member_created_at,
+      });
+      return {
+        tenant: mapTenantRow({
+          id: row.tenant_id,
+          slug: row.tenant_slug,
+          name: row.tenant_name,
+          role: member.role,
+          created_at: row.tenant_created_at,
+          updated_at: row.tenant_updated_at,
+        }),
+        member,
+      };
+    });
   }
 
   async listContracts(

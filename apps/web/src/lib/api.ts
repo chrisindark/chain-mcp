@@ -90,6 +90,25 @@ export interface TenantSummary {
   readonly createdAt: string;
 }
 
+export interface TenantMemberSummary {
+  readonly id: number;
+  readonly tenantId: number;
+  readonly userId: string;
+  readonly email?: string;
+  readonly role: "owner" | "admin" | "member";
+  readonly createdAt: string;
+}
+
+export interface TenantInviteSummary {
+  readonly id: number;
+  readonly tenantId: number;
+  readonly email: string;
+  readonly role: "admin" | "member";
+  readonly invitedBy: string;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
 export interface CompiledToolSummary {
   readonly name: string;
   readonly method: string;
@@ -192,6 +211,89 @@ export async function createTenant(
     },
   );
   return data.tenant;
+}
+
+export async function listTenantMembers(
+  accessToken: string,
+  tenantSlug: string,
+): Promise<{
+  members: TenantMemberSummary[];
+  invites: TenantInviteSummary[];
+}> {
+  return await apiFetch<{
+    members: TenantMemberSummary[];
+    invites: TenantInviteSummary[];
+  }>(`/api/v1/tenants/${encodeURIComponent(tenantSlug)}/members`, accessToken);
+}
+
+export async function updateTenantMemberRole(
+  accessToken: string,
+  tenantSlug: string,
+  memberId: number,
+  role: "owner" | "admin" | "member",
+): Promise<TenantMemberSummary> {
+  const data = await apiFetch<{ member: TenantMemberSummary }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/members/${memberId}`,
+    accessToken,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    },
+  );
+  return data.member;
+}
+
+export async function removeTenantMember(
+  accessToken: string,
+  tenantSlug: string,
+  memberId: number,
+): Promise<void> {
+  await apiFetch<{ removed: boolean }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/members/${memberId}`,
+    accessToken,
+    { method: "DELETE" },
+  );
+}
+
+export async function createTenantInvite(
+  accessToken: string,
+  tenantSlug: string,
+  input: { email: string; role: "admin" | "member" },
+): Promise<{ invite: TenantInviteSummary; token: string }> {
+  return await apiFetch<{ invite: TenantInviteSummary; token: string }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/invites`,
+    accessToken,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function revokeTenantInvite(
+  accessToken: string,
+  tenantSlug: string,
+  inviteId: number,
+): Promise<void> {
+  await apiFetch<{ revoked: boolean }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/invites/${inviteId}`,
+    accessToken,
+    { method: "DELETE" },
+  );
+}
+
+export async function acceptTenantInvite(
+  accessToken: string,
+  token: string,
+): Promise<{ tenant: TenantSummary; member: TenantMemberSummary }> {
+  return await apiFetch<{ tenant: TenantSummary; member: TenantMemberSummary }>(
+    "/api/v1/invites/accept",
+    accessToken,
+    {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    },
+  );
 }
 
 export async function listContracts(

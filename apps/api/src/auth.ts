@@ -41,7 +41,9 @@ export function createSupabaseAuthenticator(
     | "supabaseJwtAudience"
   >,
   options?: {
-    readonly fetchJwks?: (url: string) => Promise<Response>;
+    readonly fetchJwks?: (
+      url: string,
+    ) => Promise<{ keys?: unknown[] } | unknown>;
   },
 ): RequestAuthenticator {
   const verifier: InboundAuthVerifier = createSupabaseJwtVerifier({
@@ -66,10 +68,15 @@ export function createSupabaseAuthenticator(
       if (!UUID_PATTERN.test(sub)) {
         return undefined;
       }
+      const email =
+        typeof claims.email === "string" && claims.email.trim().length > 0
+          ? claims.email.trim().toLowerCase()
+          : undefined;
       return {
         tenantId: `user:${sub}`,
         principalId: sub,
         scopes: [],
+        ...(email !== undefined ? { email } : {}),
       };
     },
   });
@@ -106,7 +113,11 @@ export function createAuthenticatorFromVerifier(
       if (!UUID_PATTERN.test(principalId)) {
         return undefined;
       }
-      return { id: principalId.toLowerCase() };
+      const email = outcome.context.principal.attributes?.email?.trim();
+      return {
+        id: principalId.toLowerCase(),
+        ...(email ? { email: email.toLowerCase() } : {}),
+      };
     },
   };
 }

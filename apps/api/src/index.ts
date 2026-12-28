@@ -18,7 +18,13 @@ export {
   loadApiConfig,
   stripSslQueryParams,
 } from "./config.js";
-export { PostgresApiRepository, RepositoryConflictError } from "./db.js";
+export {
+  PostgresApiRepository,
+  RepositoryConflictError,
+  RepositoryForbiddenError,
+  RepositoryNotFoundError,
+  RepositoryValidationError,
+} from "./db.js";
 export {
   CORRELATION_ID_HEADER,
   REQUEST_ID_HEADER,
@@ -44,6 +50,9 @@ export type {
   CompiledToolSummary,
   ContractRecord,
   ContractRevisionRecord,
+  InviteRole,
+  TenantInviteRecord,
+  TenantMemberRecord,
   TenantRecord,
   TenantRole,
 } from "./types.js";

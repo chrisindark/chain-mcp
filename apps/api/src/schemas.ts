@@ -12,6 +12,29 @@ export const CreateTenantBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
 });
 
+export const MemberParamsSchema = z.object({
+  tenantSlug: z.string().min(1),
+  memberId: z.coerce.number().int().positive(),
+});
+
+export const InviteParamsSchema = z.object({
+  tenantSlug: z.string().min(1),
+  inviteId: z.coerce.number().int().positive(),
+});
+
+export const UpdateMemberRoleBodySchema = z.object({
+  role: z.enum(["owner", "admin", "member"]),
+});
+
+export const CreateInviteBodySchema = z.object({
+  email: z.string().trim().email().max(320),
+  role: z.enum(["admin", "member"]).default("member"),
+});
+
+export const AcceptInviteBodySchema = z.object({
+  token: z.string().trim().min(16).max(256),
+});
+
 export const CreateContractBodySchema = z.object({
   name: z
     .string()

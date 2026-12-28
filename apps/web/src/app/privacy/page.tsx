@@ -132,9 +132,10 @@ export default function PrivacyPage() {
             <strong>
               PostgreSQL (<code>chain_mcp</code> schema):
             </strong>{" "}
-            Stores tenant workspaces (<code>tenants</code>,{" "}
-            <code>tenant_members</code>), uploaded or pasted OpenAPI contracts
-            and compiled tool summaries (<code>contracts</code>,{" "}
+            Stores organization workspaces (<code>tenants</code>,{" "}
+            <code>tenant_members</code>, <code>tenant_invites</code> with
+            SHA-256-hashed invite tokens only), uploaded or pasted OpenAPI
+            contracts and compiled tool summaries (<code>contracts</code>,{" "}
             <code>contract_revisions</code>), and bundle definitions/revisions (
             <code>bundles</code>, <code>bundle_revisions</code>). All runtime
             queries run as the least-privilege <code>chainmcp_app</code> role (

@@ -9,12 +9,19 @@ import {
   createBundle,
   createContract,
   createTenant,
+  createTenantInvite,
   downloadBundleZip,
   listBundles,
   listContracts,
+  listTenantMembers,
   listTenants,
+  removeTenantMember,
+  revokeTenantInvite,
+  updateTenantMemberRole,
   type BundleSummary,
   type ContractSummary,
+  type TenantInviteSummary,
+  type TenantMemberSummary,
   type TenantSummary,
 } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -22,9 +29,12 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 export default function DashboardPage() {
   const router = useRouter();
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [selectedTenant, setSelectedTenant] = useState<string>("");
+  const [members, setMembers] = useState<TenantMemberSummary[]>([]);
+  const [invites, setInvites] = useState<TenantInviteSummary[]>([]);
   const [contracts, setContracts] = useState<ContractSummary[]>([]);
   const [bundles, setBundles] = useState<BundleSummary[]>([]);
   const [selectedTools, setSelectedTools] = useState<Set<string>>(new Set());
@@ -33,6 +43,10 @@ export default function DashboardPage() {
 
   const [tenantSlug, setTenantSlug] = useState("");
   const [tenantName, setTenantName] = useState("");
+
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"admin" | "member">("member");
+  const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
 
   const [contractName, setContractName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -61,6 +75,7 @@ export default function DashboardPage() {
         const { data } = await supabase.auth.getSession();
         const token = data.session?.access_token ?? null;
         setAccessToken(token);
+        setUserId(userData.user.id);
         setUserEmail(userData.user.email ?? null);
         if (!token) {
           router.push("/login");
@@ -81,11 +96,15 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!accessToken || !selectedTenant) return;
     setSelectedTools(new Set());
+    setLastInviteUrl(null);
     void Promise.all([
+      listTenantMembers(accessToken, selectedTenant),
       listContracts(accessToken, selectedTenant),
       listBundles(accessToken, selectedTenant),
     ])
-      .then(([nextContracts, nextBundles]) => {
+      .then(([team, nextContracts, nextBundles]) => {
+        setMembers(team.members);
+        setInvites(team.invites);
         setContracts(nextContracts);
         setBundles(nextBundles);
       })
@@ -117,7 +136,94 @@ export default function DashboardPage() {
       setSelectedTenant(tenant.slug);
       setTenantSlug("");
       setTenantName("");
-      setStatus(`Created tenant '${tenant.slug}'.`);
+      setStatus(`Created organization '${tenant.slug}'.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshTeam() {
+    if (!accessToken || !selectedTenant) return;
+    const team = await listTenantMembers(accessToken, selectedTenant);
+    setMembers(team.members);
+    setInvites(team.invites);
+  }
+
+  async function handleInviteMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accessToken || !selectedTenant) return;
+    setError(null);
+    setStatus(null);
+    setLastInviteUrl(null);
+    try {
+      const result = await createTenantInvite(accessToken, selectedTenant, {
+        email: inviteEmail.trim(),
+        role: inviteRole,
+      });
+      const url = `${window.location.origin}/invite/accept?token=${encodeURIComponent(result.token)}`;
+      setLastInviteUrl(url);
+      setInviteEmail("");
+      setInviteRole("member");
+      await refreshTeam();
+      setStatus(
+        `Invite created for ${result.invite.email}. Copy the link below to share.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: number) {
+    if (!accessToken || !selectedTenant) return;
+    setError(null);
+    setStatus(null);
+    try {
+      await revokeTenantInvite(accessToken, selectedTenant, inviteId);
+      await refreshTeam();
+      setStatus("Pending invite revoked.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleChangeMemberRole(
+    memberId: number,
+    nextRole: "owner" | "admin" | "member",
+  ) {
+    if (!accessToken || !selectedTenant) return;
+    setError(null);
+    setStatus(null);
+    try {
+      await updateTenantMemberRole(
+        accessToken,
+        selectedTenant,
+        memberId,
+        nextRole,
+      );
+      await refreshTeam();
+      setStatus("Member role updated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRemoveMember(member: TenantMemberSummary) {
+    if (!accessToken || !selectedTenant) return;
+    setError(null);
+    setStatus(null);
+    try {
+      await removeTenantMember(accessToken, selectedTenant, member.id);
+      if (member.userId === userId) {
+        const nextTenants = await listTenants(accessToken);
+        setTenants(nextTenants);
+        setSelectedTenant(nextTenants[0]?.slug ?? "");
+        setMembers([]);
+        setInvites([]);
+        setStatus("You left the organization.");
+        return;
+      }
+      await refreshTeam();
+      setStatus("Member removed.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -200,6 +306,11 @@ export default function DashboardPage() {
     });
   }
 
+  const activeTenant = tenants.find((t) => t.slug === selectedTenant);
+  const canManageInvites =
+    activeTenant?.role === "owner" || activeTenant?.role === "admin";
+  const isOwner = activeTenant?.role === "owner";
+
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -246,10 +357,10 @@ export default function DashboardPage() {
       ) : null}
 
       <section className="space-y-4 rounded-lg border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="text-lg font-medium">Tenants</h2>
+        <h2 className="text-lg font-medium">Organizations</h2>
         <div className="flex flex-wrap items-center gap-3">
           <label htmlFor="tenant-select" className="text-sm font-medium">
-            Active tenant
+            Active organization
           </label>
           <select
             id="tenant-select"
@@ -257,20 +368,25 @@ export default function DashboardPage() {
             onChange={(event) => setSelectedTenant(event.target.value)}
             className="rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-950"
           >
-            <option value="">Select a tenant</option>
+            <option value="">Select an organization</option>
             {tenants.map((tenant) => (
               <option key={tenant.slug} value={tenant.slug}>
                 {tenant.name} ({tenant.slug})
               </option>
             ))}
           </select>
+          {activeTenant ? (
+            <span className="rounded-full border border-neutral-300 px-2.5 py-0.5 text-xs font-medium capitalize text-neutral-700 dark:border-neutral-700 dark:text-neutral-300">
+              {activeTenant.role}
+            </span>
+          ) : null}
         </div>
         <form
           onSubmit={handleCreateTenant}
           className="grid gap-3 sm:grid-cols-3"
         >
           <input
-            aria-label="Tenant slug"
+            aria-label="Organization slug"
             placeholder="acme-prod"
             required
             value={tenantSlug}
@@ -278,7 +394,7 @@ export default function DashboardPage() {
             className="rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-950"
           />
           <input
-            aria-label="Tenant name"
+            aria-label="Organization name"
             placeholder="Acme Production"
             required
             value={tenantName}
@@ -289,13 +405,166 @@ export default function DashboardPage() {
             type="submit"
             className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
           >
-            Create tenant
+            Create organization
           </button>
         </form>
       </section>
 
       {selectedTenant ? (
         <>
+          <section className="space-y-4 rounded-lg border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+            <h2 className="text-lg font-medium">
+              Team &amp; Members ({members.length})
+            </h2>
+
+            {canManageInvites ? (
+              <form
+                onSubmit={handleInviteMember}
+                className="grid gap-3 sm:grid-cols-3"
+              >
+                <input
+                  type="email"
+                  aria-label="Invite email"
+                  placeholder="teammate@example.com"
+                  required
+                  value={inviteEmail}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                  className="rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-950"
+                />
+                <select
+                  aria-label="Invite role"
+                  value={inviteRole}
+                  onChange={(event) =>
+                    setInviteRole(
+                      event.target.value === "admin" ? "admin" : "member",
+                    )
+                  }
+                  className="rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-950"
+                >
+                  <option value="member">Member (read &amp; export)</option>
+                  {isOwner ? (
+                    <option value="admin">
+                      Admin (manage contracts &amp; invites)
+                    </option>
+                  ) : null}
+                </select>
+                <button
+                  type="submit"
+                  className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  Create invite link
+                </button>
+              </form>
+            ) : null}
+
+            {lastInviteUrl ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-300 bg-emerald-50 p-3 text-xs dark:border-emerald-900 dark:bg-emerald-950">
+                <code className="break-all text-emerald-900 dark:text-emerald-200">
+                  {lastInviteUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(lastInviteUrl);
+                    setStatus("Invite link copied to clipboard.");
+                  }}
+                  className="rounded border border-emerald-400 px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-700 dark:text-emerald-200 dark:hover:bg-emerald-900"
+                >
+                  Copy link
+                </button>
+              </div>
+            ) : null}
+
+            <ul className="divide-y divide-neutral-200 rounded-md border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
+              {members.map((member) => {
+                const isSelf = member.userId === userId;
+                const canRemove =
+                  isSelf ||
+                  isOwner ||
+                  (activeTenant?.role === "admin" && member.role === "member");
+                return (
+                  <li
+                    key={member.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-sm"
+                  >
+                    <div>
+                      <span className="font-medium">
+                        {member.email ?? member.userId.slice(0, 8)}
+                      </span>
+                      {isSelf ? (
+                        <span className="ml-2 text-xs text-neutral-500">
+                          (you)
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {isOwner ? (
+                        <select
+                          aria-label={`Role for ${member.email ?? member.userId}`}
+                          value={member.role}
+                          onChange={(event) =>
+                            void handleChangeMemberRole(
+                              member.id,
+                              event.target.value as
+                                "owner" | "admin" | "member",
+                            )
+                          }
+                          className="rounded border border-neutral-300 bg-white px-2 py-1 text-xs dark:border-neutral-700 dark:bg-neutral-950"
+                        >
+                          <option value="owner">owner</option>
+                          <option value="admin">admin</option>
+                          <option value="member">member</option>
+                        </select>
+                      ) : (
+                        <span className="rounded-full border border-neutral-300 px-2 py-0.5 text-xs capitalize dark:border-neutral-700">
+                          {member.role}
+                        </span>
+                      )}
+                      {canRemove ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveMember(member)}
+                          className="rounded border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                        >
+                          {isSelf ? "Leave" : "Remove"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {canManageInvites && invites.length > 0 ? (
+              <div className="space-y-2 pt-2">
+                <h3 className="text-xs font-medium uppercase tracking-wide text-neutral-500">
+                  Pending invites ({invites.length})
+                </h3>
+                <ul className="divide-y divide-neutral-200 rounded-md border border-neutral-200 text-xs dark:divide-neutral-800 dark:border-neutral-800">
+                  {invites.map((invite) => (
+                    <li
+                      key={invite.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"
+                    >
+                      <div>
+                        <span className="font-medium">{invite.email}</span>{" "}
+                        <span className="text-neutral-500">
+                          ({invite.role})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeInvite(invite.id)}
+                        className="rounded border border-neutral-300 px-2 py-0.5 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                      >
+                        Revoke
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </section>
           <section className="space-y-4 rounded-lg border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-lg font-medium">API Contracts</h2>
             <form onSubmit={handleCreateContract} className="space-y-3">

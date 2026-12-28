@@ -17,6 +17,29 @@ export interface TenantRecord {
   readonly updatedAt: string;
 }
 
+export type InviteRole = "admin" | "member";
+
+export interface TenantMemberRecord {
+  readonly id: number;
+  readonly tenantId: number;
+  readonly userId: string;
+  readonly email?: string | undefined;
+  readonly role: TenantRole;
+  readonly createdAt: string;
+}
+
+export interface TenantInviteRecord {
+  readonly id: number;
+  readonly tenantId: number;
+  readonly email: string;
+  readonly role: InviteRole;
+  readonly invitedBy: string;
+  readonly expiresAt: string;
+  readonly acceptedAt?: string | undefined;
+  readonly revokedAt?: string | undefined;
+  readonly createdAt: string;
+}
+
 export interface CompiledToolSummary {
   readonly name: string;
   readonly method: string;
@@ -101,9 +124,52 @@ export interface ApiRepository {
   ): Promise<TenantRecord | undefined>;
   createTenant(input: {
     readonly userId: string;
+    readonly email?: string | undefined;
     readonly slug: string;
     readonly name: string;
   }): Promise<TenantRecord>;
+
+  listTenantMembers(
+    userId: string,
+    tenantId: number,
+  ): Promise<readonly TenantMemberRecord[]>;
+  updateTenantMemberRole(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly memberId: number;
+    readonly role: TenantRole;
+  }): Promise<TenantMemberRecord>;
+  removeTenantMember(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly memberId: number;
+  }): Promise<boolean>;
+
+  listPendingInvites(
+    userId: string,
+    tenantId: number,
+  ): Promise<readonly TenantInviteRecord[]>;
+  createTenantInvite(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly email: string;
+    readonly role: InviteRole;
+    readonly tokenHash: string;
+    readonly expiresAt: string;
+  }): Promise<TenantInviteRecord>;
+  revokeTenantInvite(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly inviteId: number;
+  }): Promise<boolean>;
+  acceptTenantInvite(input: {
+    readonly userId: string;
+    readonly email: string;
+    readonly tokenHash: string;
+  }): Promise<{
+    readonly tenant: TenantRecord;
+    readonly member: TenantMemberRecord;
+  }>;
 
   listContracts(
     userId: string,
