@@ -3,6 +3,7 @@ import { hasZodFastifySchemaValidationErrors } from "fastify-type-provider-zod";
 
 import { BundleExportError } from "../bundle-export.js";
 import { RepositoryConflictError } from "../db.js";
+import { getCorrelationId } from "./correlation.js";
 
 export function registerErrorHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler(async (_request, reply) => {
@@ -11,7 +12,7 @@ export function registerErrorHandlers(app: FastifyInstance): void {
     });
   });
 
-  app.setErrorHandler(async (error: FastifyError, _request, reply) => {
+  app.setErrorHandler(async (error: FastifyError, request, reply) => {
     if (error.code === "ORIGIN_FORBIDDEN") {
       return reply.code(403).send({
         error: { code: "ORIGIN_FORBIDDEN", message: "Origin is not allowed" },
@@ -66,9 +67,12 @@ export function registerErrorHandlers(app: FastifyInstance): void {
       });
     }
 
-    console.error(
-      "chainmcp-api error:",
-      error instanceof Error ? error.message : String(error),
+    request.log.error(
+      {
+        err: error,
+        correlationId: request.correlationId ?? getCorrelationId(),
+      },
+      "chainmcp-api unhandled error",
     );
     return reply.code(500).send({
       error: {

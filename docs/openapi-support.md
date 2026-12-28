@@ -27,6 +27,16 @@ The compiler:
   JSON request body mapped to a `body` property. The root rejects undeclared
   properties with `additionalProperties: false`. Records sorted parameter
   bindings and the selected request-body media type for execution.
+- Treats credential-carrying header parameters (`Authorization`, `X-API-Key`,
+  `X-Admin-Key`, and similar API-key/token headers) as authentication metadata,
+  never model-supplied tool inputs. By default `authHeaderPolicy: "map"` strips
+  them and maps each to a matching declared `securityScheme`, or synthesizes an
+  `apiKey`/HTTP Bearer scheme (for example `X-API-Key` or `Authorization`) when
+  none is declared; optional headers produce an anonymous OR alternative and
+  required headers make authentication mandatory. `authHeaderPolicy: "strip"`
+  removes them with a warning without changing security, and `"reject"` keeps
+  the legacy hard-error behavior. Transport/framing headers (`Content-Length`,
+  `Host`, `Cookie`, and similar) remain hard errors.
 - Translates OpenAPI 3.0 `nullable` into a `"null"` type union (and adds `null`
   to `enum`), preserves OpenAPI 3.1 null unions, normalizes 3.0 boolean
   exclusive bounds to numeric JSON Schema bounds, and drops `readOnly`

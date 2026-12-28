@@ -306,6 +306,10 @@ layout. To deploy `examples/vercel-mcp` standalone, mount
   - `ALLOWED_ORIGINS` is a comma-separated browser allowlist with no wildcard;
     it must include the web app origin (including any preview origins you want
     to work) or browser requests fail with `403 ORIGIN_FORBIDDEN`.
+  - `TRUST_PROXY` controls whether `X-Forwarded-For` is trusted for client IP
+    and rate-limit bucketing. It defaults to `true` on Vercel (where requests
+    arrive through the platform proxy) and `false` otherwise; set it to `true`
+    explicitly only when a trusted reverse proxy fronts a self-hosted API.
 - **`apps/web`** is the Next.js control plane. Required environment:
   `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or
   `NEXT_PUBLIC_SUPABASE_ANON_KEY`), and `NEXT_PUBLIC_API_URL`. By default the

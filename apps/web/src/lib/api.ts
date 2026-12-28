@@ -21,6 +21,14 @@ export class ApiError extends Error {
   }
 }
 
+export function formatApiError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof ApiError && error.correlationId) {
+    return `${message} (ref: ${error.correlationId})`;
+  }
+  return message;
+}
+
 function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
   if (!headers) return {};
   if (typeof Headers !== "undefined" && headers instanceof Headers) {

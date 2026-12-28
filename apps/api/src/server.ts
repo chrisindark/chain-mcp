@@ -29,6 +29,7 @@ const app = await buildApp({
   repository,
   authenticator,
   allowedOrigins: config.allowedOrigins,
+  trustProxy: config.trustProxy,
   generatorVersion: config.generatorVersion,
   maxBodyBytes: config.maxBodyBytes,
   enableApiDocs: config.enableApiDocs,

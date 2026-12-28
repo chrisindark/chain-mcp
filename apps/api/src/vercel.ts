@@ -37,6 +37,7 @@ async function getApp(): Promise<FastifyInstance> {
         repository,
         authenticator,
         allowedOrigins: config.allowedOrigins,
+        trustProxy: config.trustProxy,
         generatorVersion: config.generatorVersion,
         maxBodyBytes: config.maxBodyBytes,
         enableApiDocs: config.enableApiDocs,

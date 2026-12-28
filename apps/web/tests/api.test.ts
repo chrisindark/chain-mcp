@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   CORRELATION_ID_HEADER,
+  formatApiError,
   listTenants,
   REQUEST_ID_HEADER,
 } from "../src/lib/api";
@@ -62,6 +63,16 @@ describe("@chainmcp/web API client", () => {
 });
 
 describe("@chainmcp/web API correlation", () => {
+  it("surfaces the correlation id in user-facing API error messages", () => {
+    expect(
+      formatApiError(new ApiError("Tenant not found", 404, "cid-server-123")),
+    ).toBe("Tenant not found (ref: cid-server-123)");
+    expect(formatApiError(new ApiError("Tenant not found", 404))).toBe(
+      "Tenant not found",
+    );
+    expect(formatApiError(new Error("offline"))).toBe("offline");
+  });
+
   it("sends a generated correlation and request id with API calls", async () => {
     vi.stubEnv("NEXT_PUBLIC_API_PROXY", "true");
     const fetchMock = vi.fn(async () => Response.json({ tenants: [] }));

@@ -662,6 +662,65 @@ describe("@chainmcp/api Fastify vertical slice", () => {
       }>();
       expect(petstoreJson.revision.toolCount).toBe(2);
 
+      // OpenAPI specs that declare credential header parameters are normalized
+      // to security schemes instead of failing compilation.
+      const authHeaderSpec = JSON.stringify({
+        openapi: "3.1.0",
+        info: { title: "Auth Header Test", version: "1.0.0" },
+        paths: {
+          "/items": {
+            get: {
+              operationId: "listItems",
+              parameters: [
+                {
+                  name: "Authorization",
+                  in: "header",
+                  schema: { type: "string" },
+                },
+                {
+                  name: "X-API-Key",
+                  in: "header",
+                  schema: { type: "string" },
+                },
+                {
+                  name: "Idempotency-Key",
+                  in: "header",
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+        components: {
+          securitySchemes: {
+            BearerAuth: { type: "http", scheme: "bearer" },
+            ApiKeyAuth: { type: "apiKey", in: "header", name: "X-API-Key" },
+          },
+        },
+      });
+      const authHeaderRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme/contracts",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          name: "auth-header",
+          baseUrl: "https://api.example.com",
+          allowedHosts: ["api.example.com"],
+          specContent: authHeaderSpec,
+          strict: true,
+          sourceKind: "upload",
+        },
+      });
+      expect(authHeaderRes.statusCode).toBe(201);
+      const authHeaderJson = authHeaderRes.json<{
+        revision: { toolCount: number; toolsSummary: Array<{ name: string }> };
+      }>();
+      expect(authHeaderJson.revision.toolCount).toBe(1);
+      expect(
+        authHeaderJson.revision.toolsSummary.map((tool) => tool.name),
+      ).toEqual(["listItems"]);
+
       // Disjoint billing contract saved to verify allowlist intersection guardrail
       const billingRes = await app.inject({
         method: "POST",
@@ -1087,6 +1146,50 @@ describe("@chainmcp/api Fastify vertical slice", () => {
     }
   });
 
+  it("buckets rate limits by forwarded client IP only when trustProxy is enabled", async () => {
+    const app = await buildApp({
+      repository: createMemoryRepository(),
+      authenticator: createFakeAuth(),
+      rateLimitMax: 1,
+      trustProxy: true,
+    });
+
+    try {
+      await app.ready();
+      const first = await app.inject({
+        method: "GET",
+        url: "/api/v1/me",
+        headers: {
+          authorization: "Bearer token-a",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      expect(first.statusCode).toBe(200);
+
+      const sameClient = await app.inject({
+        method: "GET",
+        url: "/api/v1/me",
+        headers: {
+          authorization: "Bearer token-a",
+          "x-forwarded-for": "203.0.113.10",
+        },
+      });
+      expect(sameClient.statusCode).toBe(429);
+
+      const otherClient = await app.inject({
+        method: "GET",
+        url: "/api/v1/me",
+        headers: {
+          authorization: "Bearer token-a",
+          "x-forwarded-for": "203.0.113.11",
+        },
+      });
+      expect(otherClient.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("infers database TLS, supports DIRECT_URL fallback, and refuses default DB password in production", () => {
     expect(inferDatabaseSsl("postgresql://u:p@127.0.0.1:5434/chainmcp")).toBe(
       false,
@@ -1117,6 +1220,24 @@ describe("@chainmcp/api Fastify vertical slice", () => {
     expect(cfg.databaseConnectionTimeoutMs).toBe(8000);
     expect(cfg.databaseIdleTimeoutMs).toBe(10000);
     expect(cfg.databaseSslRejectUnauthorized).toBe(true);
+    expect(cfg.trustProxy).toBe(false);
+
+    const proxiedProd = loadApiConfig({
+      VERCEL: "1",
+      DATABASE_URL:
+        "postgresql://chainmcp_app:strong-password@db.example.com/db",
+      SUPABASE_URL: "https://example.supabase.co",
+    });
+    expect(proxiedProd.trustProxy).toBe(true);
+
+    const proxyOptOut = loadApiConfig({
+      VERCEL: "1",
+      TRUST_PROXY: "false",
+      DATABASE_URL:
+        "postgresql://chainmcp_app:strong-password@db.example.com/db",
+      SUPABASE_URL: "https://example.supabase.co",
+    });
+    expect(proxyOptOut.trustProxy).toBe(false);
 
     const insecureTlsConfig = loadApiConfig({
       DATABASE_URL: "postgresql://chainmcp_app:secret@db.example.com/db",

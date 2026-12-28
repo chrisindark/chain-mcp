@@ -11,6 +11,7 @@ import {
   createTenant,
   createTenantInvite,
   downloadBundleZip,
+  formatApiError,
   listBundles,
   listContracts,
   listTenantMembers,
@@ -88,7 +89,7 @@ export default function DashboardPage() {
             setSelectedTenant(items[0].slug);
           }
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(formatApiError(err));
         }
       });
   }, [router]);
@@ -108,9 +109,7 @@ export default function DashboardPage() {
         setContracts(nextContracts);
         setBundles(nextBundles);
       })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : String(err)),
-      );
+      .catch((err) => setError(formatApiError(err)));
   }, [accessToken, selectedTenant]);
 
   async function handleSignOut() {
@@ -138,7 +137,7 @@ export default function DashboardPage() {
       setTenantName("");
       setStatus(`Created organization '${tenant.slug}'.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -169,7 +168,7 @@ export default function DashboardPage() {
         `Invite created for ${result.invite.email}. Copy the link below to share.`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -182,7 +181,7 @@ export default function DashboardPage() {
       await refreshTeam();
       setStatus("Pending invite revoked.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -203,7 +202,7 @@ export default function DashboardPage() {
       await refreshTeam();
       setStatus("Member role updated.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -225,7 +224,7 @@ export default function DashboardPage() {
       await refreshTeam();
       setStatus("Member removed.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -257,7 +256,7 @@ export default function DashboardPage() {
         `Compiled and saved '${contract.name}' (${contract.latestRevision?.toolCount ?? 0} tools).`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -292,7 +291,7 @@ export default function DashboardPage() {
       setSelectedTools(new Set());
       setStatus(`Saved bundle '${result.bundle.slug}'.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     }
   }
 
@@ -724,11 +723,7 @@ export default function DashboardPage() {
                             selectedTenant,
                             bundle.slug,
                             "http",
-                          ).catch((err) =>
-                            setError(
-                              err instanceof Error ? err.message : String(err),
-                            ),
-                          );
+                          ).catch((err) => setError(formatApiError(err)));
                         }}
                         className="rounded border border-neutral-300 px-2.5 py-1 text-xs hover:border-primary/40 hover:bg-accent dark:border-neutral-700 dark:hover:border-primary/40 dark:hover:bg-accent"
                       >
@@ -743,11 +738,7 @@ export default function DashboardPage() {
                             selectedTenant,
                             bundle.slug,
                             "stdio",
-                          ).catch((err) =>
-                            setError(
-                              err instanceof Error ? err.message : String(err),
-                            ),
-                          );
+                          ).catch((err) => setError(formatApiError(err)));
                         }}
                         className="rounded border border-neutral-300 px-2.5 py-1 text-xs hover:border-primary/40 hover:bg-accent dark:border-neutral-700 dark:hover:border-primary/40 dark:hover:bg-accent"
                       >

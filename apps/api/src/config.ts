@@ -173,6 +173,11 @@ export function loadApiConfig(
     300_000,
   );
   const allowedOrigins = parseOrigins(env.ALLOWED_ORIGINS);
+  const isVercel = (() => {
+    const normalized = env.VERCEL?.trim().toLowerCase();
+    return normalized === "1" || normalized === "true" || normalized === "yes";
+  })();
+  const trustProxy = parseOptionalBoolean(env.TRUST_PROXY) ?? isVercel;
   const generatorVersion = env.CHAINMCP_GENERATOR_VERSION?.trim() || undefined;
   const enableApiDocs =
     env.ENABLE_API_DOCS === "true" ||
@@ -210,6 +215,7 @@ export function loadApiConfig(
     databaseConnectionTimeoutMs,
     databaseIdleTimeoutMs,
     allowedOrigins,
+    trustProxy,
     generatorVersion,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     enableApiDocs,

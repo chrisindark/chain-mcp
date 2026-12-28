@@ -36,6 +36,7 @@ export interface BuildAppDependencies {
   readonly repository: ApiRepository;
   readonly authenticator: RequestAuthenticator;
   readonly allowedOrigins?: readonly string[] | undefined;
+  readonly trustProxy?: boolean | undefined;
   readonly generatorVersion?: string | undefined;
   readonly maxBodyBytes?: number | undefined;
   readonly enableApiDocs?: boolean | undefined;
@@ -50,6 +51,7 @@ export async function buildApp(
   const app = Fastify({
     logger: deps.logger ?? false,
     bodyLimit: deps.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    trustProxy: deps.trustProxy ?? false,
     genReqId,
     requestIdHeader: false,
     routerOptions: {

@@ -111,6 +111,7 @@ export interface ApiConfig {
   readonly databaseConnectionTimeoutMs: number;
   readonly databaseIdleTimeoutMs: number;
   readonly allowedOrigins: readonly string[];
+  readonly trustProxy: boolean;
   readonly generatorVersion?: string | undefined;
   readonly maxBodyBytes: number;
   readonly enableApiDocs: boolean;
