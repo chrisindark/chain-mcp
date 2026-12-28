@@ -1,5 +1,18 @@
 # @chainmcp/config
 
+## 0.13.0
+
+### Patch Changes
+
+- @chainmcp/analytics@0.13.0
+  - @chainmcp/auth@0.13.0
+  - @chainmcp/cache-redis@0.13.0
+  - @chainmcp/core@0.13.0
+  - @chainmcp/executor@0.13.0
+  - @chainmcp/json-navigation@0.13.0
+  - @chainmcp/rate-limit@0.13.0
+  - @chainmcp/storage@0.13.0
+
 ## 0.12.0
 
 ### Minor Changes
