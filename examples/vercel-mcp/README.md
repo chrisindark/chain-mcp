@@ -8,10 +8,11 @@ is involved.
   calls `createMcpHttpHandler` from `@chainmcp/server`.
 - **Contract:** `specs/petstore.json` (Swagger Petstore public API, two
   operations).
-- **Entry point:** `api/mcp.ts` at the repository root. Vercel only uploads a
-  single root directory, so the repository root must be the project root for
-  the workspace packages to be reachable by the build.
-- **Project config:** `vercel.json` at the repository root.
+- **Entry point:** This example no longer ships a repository-root `api/mcp.ts`
+  or `vercel.json` — the repository's Vercel projects now live under
+  `apps/api` and `apps/web`. To deploy this example directly, add a thin
+  `api/mcp.ts` calling `createSingletonHandler()` and a matching `vercel.json`
+  with `buildCommand: "pnpm --filter @chainmcp/vercel-example... build"`.
 
 ## Endpoint
 
