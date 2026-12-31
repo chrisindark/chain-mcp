@@ -1,5 +1,16 @@
 # @chainmcp/storage
 
+## 0.14.0
+
+### Minor Changes
+
+- ab82647: Add bundle/revision telemetry attribution, additive storage migrations and filters, local Studio telemetry capture, bundle metrics/insights/compare APIs, and a Studio Insights panel with evidence-backed next-version suggestions applied through the existing composer/proposal flow.
+
+### Patch Changes
+
+- Updated dependencies [ab82647]
+  - @chainmcp/core@0.14.0
+
 ## 0.13.0
 
 ### Patch Changes

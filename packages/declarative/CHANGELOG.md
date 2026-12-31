@@ -1,5 +1,14 @@
 # @chainmcp/declarative
 
+## 0.14.0
+
+### Patch Changes
+
+- Updated dependencies [ab82647]
+  - @chainmcp/core@0.14.0
+  - @chainmcp/compiler@0.14.0
+  - @chainmcp/executor@0.14.0
+
 ## 0.13.0
 
 ### Patch Changes
