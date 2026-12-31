@@ -86,6 +86,26 @@ export const ContractParamsSchema = z.object({
   contractName: z.string().min(1),
 });
 
+export const ContractRevisionParamsSchema = z.object({
+  tenantSlug: z.string().min(1),
+  contractName: z.string().min(1),
+  revisionHash: z.string().min(1).max(128),
+});
+
+export const UpdateContractBodySchema = z.object({
+  name: z
+    .string()
+    .regex(
+      CONTRACT_NAME_PATTERN,
+      "Contract name must be 1-64 alphanumeric, hyphen, or underscore characters",
+    )
+    .optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  baseUrl: z.string().url().optional(),
+  allowedHosts: z.array(z.string().trim().min(1)).min(1).max(32).optional(),
+  allowInsecureHttp: z.boolean().optional(),
+});
+
 export const BundleParamsSchema = z.object({
   tenantSlug: z.string().min(1),
   bundleSlug: z.string().min(1),
@@ -105,6 +125,18 @@ export const CreateBundleBodySchema = z.object({
   maxTools: z.number().int().min(1).max(200).default(40),
   transport: z.enum(["http", "stdio"]).default("http"),
   tools: z.array(BundleToolSchema).min(1).max(200),
+});
+
+export const UpdateBundleBodySchema = z.object({
+  slug: z
+    .string()
+    .regex(SLUG_PATTERN, "Bundle slug must be lowercase alphanumeric/hyphens")
+    .optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  maxTools: z.number().int().min(1).max(200).optional(),
+  transport: z.enum(["http", "stdio"]).optional(),
+  tools: z.array(BundleToolSchema).min(1).max(200).optional(),
 });
 
 export function validateDestination(input: {

@@ -1,3 +1,5 @@
+import { publicEnv } from "./env";
+
 export const CORRELATION_ID_HEADER = "X-Correlation-ID";
 export const REQUEST_ID_HEADER = "X-Request-ID";
 const SAFE_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -155,16 +157,115 @@ export interface BundleSummary {
     readonly toolCount: number;
     readonly requiredScopes: readonly string[];
     readonly createdAt: string;
+    readonly definition?: {
+      readonly maxTools: number;
+      readonly tools: ReadonlyArray<{
+        readonly contract: string;
+        readonly tool: string;
+        readonly revisionId: string;
+      }>;
+    };
   };
 }
 
+export interface BundleDetailResponse {
+  readonly bundle: BundleSummary;
+  readonly revisions: ReadonlyArray<{
+    readonly revisionHash: string;
+    readonly toolCount: number;
+    readonly requiredScopes: readonly string[];
+    readonly createdAt: string;
+    readonly definition: {
+      readonly maxTools: number;
+      readonly tools: ReadonlyArray<{
+        readonly contract: string;
+        readonly tool: string;
+        readonly revisionId: string;
+      }>;
+    };
+  }>;
+}
+
+export interface ContractDetailResponse {
+  readonly contract: ContractSummary;
+  readonly revisions: ContractRevisionSummary[];
+}
+
 function apiBaseUrl(): string {
-  if (process.env.NEXT_PUBLIC_API_PROXY !== "false") {
+  const proxy =
+    process.env.NEXT_PUBLIC_API_PROXY ?? publicEnv.NEXT_PUBLIC_API_PROXY;
+  if (proxy !== "false") {
     return "";
   }
-  return (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000")
+  return (
+    process.env.NEXT_PUBLIC_API_URL ||
+    publicEnv.NEXT_PUBLIC_API_URL ||
+    "http://127.0.0.1:4000"
+  )
     .trim()
     .replace(/\/+$/, "");
+}
+
+async function apiFetchResponse(
+  path: string,
+  accessToken: string,
+  init?: RequestInit,
+): Promise<{ response: Response; correlationId: string | undefined }> {
+  const correlation = withCorrelationHeaders(init?.headers);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const maxAttempts = method === "GET" || method === "HEAD" ? 2 : 1;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await fetch(`${apiBaseUrl()}${path}`, {
+        ...init,
+        signal: init?.signal ?? controller.signal,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          ...(init?.body ? { "Content-Type": "application/json" } : {}),
+          ...correlation.headers,
+        },
+      });
+      if (
+        attempt < maxAttempts &&
+        (response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504)
+      ) {
+        continue;
+      }
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        const correlationId =
+          response.headers.get(CORRELATION_ID_HEADER) ??
+          correlation.correlationId;
+        throw new ApiError(
+          payload?.error?.message ?? `Request failed (${response.status})`,
+          response.status,
+          correlationId,
+        );
+      }
+      return {
+        response,
+        correlationId:
+          response.headers.get(CORRELATION_ID_HEADER) ??
+          correlation.correlationId,
+      };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof ApiError || attempt >= maxAttempts) {
+        throw error;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastError;
 }
 
 async function apiFetch<T>(
@@ -172,27 +273,7 @@ async function apiFetch<T>(
   accessToken: string,
   init?: RequestInit,
 ): Promise<T> {
-  const correlation = withCorrelationHeaders(init?.headers);
-  const response = await fetch(`${apiBaseUrl()}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...correlation.headers,
-    },
-  });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as {
-      error?: { message?: string };
-    } | null;
-    const correlationId =
-      response.headers.get(CORRELATION_ID_HEADER) ?? correlation.correlationId;
-    throw new ApiError(
-      payload?.error?.message ?? `Request failed (${response.status})`,
-      response.status,
-      correlationId,
-    );
-  }
+  const { response } = await apiFetchResponse(path, accessToken, init);
   return (await response.json()) as T;
 }
 
@@ -338,6 +419,65 @@ export async function createContract(
   return data.contract;
 }
 
+export async function getContract(
+  accessToken: string,
+  tenantSlug: string,
+  contractName: string,
+): Promise<ContractDetailResponse> {
+  return await apiFetch<ContractDetailResponse>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/contracts/${encodeURIComponent(contractName)}`,
+    accessToken,
+  );
+}
+
+export async function updateContract(
+  accessToken: string,
+  tenantSlug: string,
+  contractName: string,
+  input: {
+    name?: string;
+    description?: string | null;
+    baseUrl?: string;
+    allowedHosts?: string[];
+    allowInsecureHttp?: boolean;
+  },
+): Promise<ContractSummary> {
+  const data = await apiFetch<{ contract: ContractSummary }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/contracts/${encodeURIComponent(contractName)}`,
+    accessToken,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.contract;
+}
+
+export async function deleteContract(
+  accessToken: string,
+  tenantSlug: string,
+  contractName: string,
+): Promise<void> {
+  await apiFetch<{ deleted: boolean }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/contracts/${encodeURIComponent(contractName)}`,
+    accessToken,
+    { method: "DELETE" },
+  );
+}
+
+export async function deleteContractRevision(
+  accessToken: string,
+  tenantSlug: string,
+  contractName: string,
+  revisionHash: string,
+): Promise<void> {
+  await apiFetch<{ deleted: boolean }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/contracts/${encodeURIComponent(contractName)}/revisions/${encodeURIComponent(revisionHash)}`,
+    accessToken,
+    { method: "DELETE" },
+  );
+}
+
 export async function listBundles(
   accessToken: string,
   tenantSlug: string,
@@ -347,6 +487,17 @@ export async function listBundles(
     accessToken,
   );
   return data.bundles;
+}
+
+export async function getBundle(
+  accessToken: string,
+  tenantSlug: string,
+  bundleSlug: string,
+): Promise<BundleDetailResponse> {
+  return await apiFetch<BundleDetailResponse>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/bundles/${encodeURIComponent(bundleSlug)}`,
+    accessToken,
+  );
 }
 
 export async function createBundle(
@@ -370,6 +521,41 @@ export async function createBundle(
   );
 }
 
+export async function updateBundle(
+  accessToken: string,
+  tenantSlug: string,
+  bundleSlug: string,
+  input: {
+    slug?: string;
+    name?: string;
+    description?: string | null;
+    maxTools?: number;
+    transport?: "http" | "stdio";
+    tools?: Array<{ contract: string; tool: string; revisionId?: string }>;
+  },
+): Promise<{ bundle: BundleSummary }> {
+  return await apiFetch<{ bundle: BundleSummary }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/bundles/${encodeURIComponent(bundleSlug)}`,
+    accessToken,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function deleteBundle(
+  accessToken: string,
+  tenantSlug: string,
+  bundleSlug: string,
+): Promise<void> {
+  await apiFetch<{ deleted: boolean }>(
+    `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/bundles/${encodeURIComponent(bundleSlug)}`,
+    accessToken,
+    { method: "DELETE" },
+  );
+}
+
 export async function downloadBundleZip(
   accessToken: string,
   tenantSlug: string,
@@ -377,25 +563,7 @@ export async function downloadBundleZip(
   transport: "http" | "stdio",
 ): Promise<void> {
   const path = `/api/v1/tenants/${encodeURIComponent(tenantSlug)}/bundles/${encodeURIComponent(bundleSlug)}/export?transport=${transport}`;
-  const correlation = withCorrelationHeaders(undefined);
-  const response = await fetch(`${apiBaseUrl()}${path}`, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...correlation.headers,
-    },
-  });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as {
-      error?: { message?: string };
-    } | null;
-    const correlationId =
-      response.headers.get(CORRELATION_ID_HEADER) ?? correlation.correlationId;
-    throw new ApiError(
-      payload?.error?.message ?? `Export failed (${response.status})`,
-      response.status,
-      correlationId,
-    );
-  }
+  const { response } = await apiFetchResponse(path, accessToken);
   const blob = await response.blob();
   const disposition = response.headers.get("content-disposition") ?? "";
   const match = disposition.match(/filename="([^"]+)"/);

@@ -1,4 +1,5 @@
 import type { CookieOptionsWithName } from "@supabase/ssr";
+import { publicEnv } from "../env";
 
 export const DEFAULT_SUPABASE_AUTH_COOKIE_NAME = "sb-chain-mcp-auth-token";
 
@@ -19,17 +20,17 @@ export function resolveSupabaseAuthCookieName(
   return trimmed;
 }
 
-export const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
+export const supabaseUrl = publicEnv.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
 
 export const supabasePublicKey =
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+  publicEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  publicEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
   "";
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublicKey);
 
 export const SUPABASE_AUTH_COOKIE_NAME = resolveSupabaseAuthCookieName(
-  process.env.NEXT_PUBLIC_SUPABASE_COOKIE_NAME,
+  publicEnv.NEXT_PUBLIC_SUPABASE_COOKIE_NAME,
 );
 
 /**

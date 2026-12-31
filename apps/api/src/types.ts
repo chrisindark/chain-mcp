@@ -97,6 +97,16 @@ export interface BundleRevisionRecord {
   readonly createdAt: string;
 }
 
+export interface AuditEventInput {
+  readonly userId: string;
+  readonly tenantId?: number | undefined;
+  readonly method: string;
+  readonly path: string;
+  readonly statusCode: number;
+  readonly requestId?: string | undefined;
+  readonly correlationId?: string | undefined;
+}
+
 export interface ApiConfig {
   readonly supabaseUrl?: string | undefined;
   readonly supabaseJwksUri?: string | undefined;
@@ -115,6 +125,9 @@ export interface ApiConfig {
   readonly generatorVersion?: string | undefined;
   readonly maxBodyBytes: number;
   readonly enableApiDocs: boolean;
+  readonly projectName: string;
+  readonly version: string;
+  readonly appDbRole: string;
 }
 
 export interface ApiRepository {
@@ -206,6 +219,33 @@ export interface ApiRepository {
     readonly contract: ContractRecord;
     readonly revision: ContractRevisionRecord;
   }>;
+  updateContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly currentName: string;
+    readonly name?: string | undefined;
+    readonly description?: string | null | undefined;
+    readonly baseUrl?: string | undefined;
+    readonly allowedHosts?: readonly string[] | undefined;
+    readonly allowInsecureHttp?: boolean | undefined;
+  }): Promise<ContractRecord>;
+  deleteContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly name: string;
+  }): Promise<boolean>;
+  deleteContractRevision(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly name: string;
+    readonly revisionHash: string;
+  }): Promise<boolean>;
+  findBundlesReferencingContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly contractName: string;
+    readonly revisionHash?: string | undefined;
+  }): Promise<readonly string[]>;
 
   listBundles(
     userId: string,
@@ -238,7 +278,23 @@ export interface ApiRepository {
     readonly bundle: BundleRecord;
     readonly revision: BundleRevisionRecord;
   }>;
+  updateBundle(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly currentSlug: string;
+    readonly slug?: string | undefined;
+    readonly name?: string | undefined;
+    readonly description?: string | null | undefined;
+    readonly maxTools?: number | undefined;
+    readonly transport?: "http" | "stdio" | undefined;
+  }): Promise<BundleRecord>;
+  deleteBundle(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly slug: string;
+  }): Promise<boolean>;
 
+  recordAuditEvent?(input: AuditEventInput): Promise<void>;
   ping?(): Promise<boolean>;
   close?(): Promise<void>;
 }

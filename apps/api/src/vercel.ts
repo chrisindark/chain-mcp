@@ -9,6 +9,7 @@ import {
 } from "./auth.js";
 import { loadApiConfig } from "./config.js";
 import { PostgresApiRepository } from "./db.js";
+import { API_LOGGER_OPTIONS, writeStructuredError } from "./logger.js";
 import { pingRedisUrl } from "./readiness.js";
 
 export type VercelNodeHandler = (
@@ -39,11 +40,11 @@ async function getApp(): Promise<FastifyInstance> {
         allowedOrigins: config.allowedOrigins,
         trustProxy: config.trustProxy,
         generatorVersion: config.generatorVersion,
+        projectName: config.projectName,
+        version: config.version,
         maxBodyBytes: config.maxBodyBytes,
         enableApiDocs: config.enableApiDocs,
-        logger: {
-          redact: ["req.headers.authorization", "req.headers.cookie"],
-        },
+        logger: API_LOGGER_OPTIONS,
         healthCheck: async () => {
           const dbOk = await repository.ping();
           const redisStatus = config.redisUrl
@@ -65,10 +66,16 @@ async function getApp(): Promise<FastifyInstance> {
         },
       });
       await app.ready();
+      if (!supabaseConfigured) {
+        app.log.warn(
+          "chainmcp-api: SUPABASE_URL / SUPABASE_JWKS_URI not set; protected routes will fail closed with 401.",
+        );
+      }
       cachedApp = app;
       return app;
     })().catch((error: unknown) => {
       initPromise = undefined;
+      writeStructuredError("chainmcp-api initialization failed", error);
       throw error;
     });
   }

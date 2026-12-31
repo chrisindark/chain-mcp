@@ -5,6 +5,8 @@ import type { DeclarativeAdminBundleDefinition } from "@chainmcp/admin";
 import type { CompileDiagnostic } from "@chainmcp/compiler";
 import pg from "pg";
 
+import { writeStructuredError } from "./logger.js";
+
 import { inferDatabaseSsl, stripSslQueryParams } from "./config.js";
 import type {
   ApiConfig,
@@ -251,10 +253,7 @@ export class PostgresApiRepository implements ApiRepository {
           ssl,
         });
         pool.on("error", (error) => {
-          console.error(
-            "chainmcp-api postgres pool error:",
-            error instanceof Error ? error.message : String(error),
-          );
+          writeStructuredError("chainmcp-api postgres pool error", error);
         });
         return pool;
       })().catch((error: unknown) => {
@@ -775,6 +774,158 @@ export class PostgresApiRepository implements ApiRepository {
     });
   }
 
+  async updateContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly currentName: string;
+    readonly name?: string | undefined;
+    readonly description?: string | null | undefined;
+    readonly baseUrl?: string | undefined;
+    readonly allowedHosts?: readonly string[] | undefined;
+    readonly allowInsecureHttp?: boolean | undefined;
+  }): Promise<ContractRecord> {
+    try {
+      return await this.withUserContext(input.userId, async (client) => {
+        const sets: string[] = ["updated_at = now()"];
+        const params: unknown[] = [input.tenantId, input.currentName];
+        if (input.name !== undefined) {
+          params.push(input.name);
+          sets.push(`name = $${params.length}`);
+        }
+        if (input.description !== undefined) {
+          params.push(input.description);
+          sets.push(`description = $${params.length}`);
+        }
+        if (input.baseUrl !== undefined) {
+          params.push(input.baseUrl);
+          sets.push(`base_url = $${params.length}`);
+        }
+        if (input.allowedHosts !== undefined) {
+          params.push(input.allowedHosts);
+          sets.push(`allowed_hosts = $${params.length}`);
+        }
+        if (input.allowInsecureHttp !== undefined) {
+          params.push(input.allowInsecureHttp);
+          sets.push(`allow_insecure_http = $${params.length}`);
+        }
+        const result = await client.query(
+          `UPDATE chain_mcp.contracts
+           SET ${sets.join(", ")}
+           WHERE tenant_id = $1 AND name = $2
+           RETURNING id, tenant_id, name, description, base_url, allowed_hosts,
+                     allow_insecure_http, created_at, updated_at`,
+          params,
+        );
+        const row = result.rows[0];
+        if (!row) {
+          throw new RepositoryNotFoundError(
+            `Contract '${input.currentName}' not found`,
+          );
+        }
+        const revResult = await client.query(
+          `SELECT id, contract_id, revision_hash, spec_content, source_kind,
+                  strict, tool_count, tools_summary, diagnostics, created_at
+           FROM chain_mcp.contract_revisions
+           WHERE contract_id = $1
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1`,
+          [row.id],
+        );
+        const latestRevision = revResult.rows[0]
+          ? mapContractRevisionRow(revResult.rows[0])
+          : undefined;
+        return mapContractRow(row, latestRevision);
+      });
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new RepositoryConflictError(
+          `Contract name '${input.name}' is already taken`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async deleteContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly name: string;
+  }): Promise<boolean> {
+    return await this.withUserContext(input.userId, async (client) => {
+      const deleted = await client.query(
+        `DELETE FROM chain_mcp.contracts
+         WHERE tenant_id = $1 AND name = $2`,
+        [input.tenantId, input.name],
+      );
+      return (deleted.rowCount ?? 0) > 0;
+    });
+  }
+
+  async deleteContractRevision(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly name: string;
+    readonly revisionHash: string;
+  }): Promise<boolean> {
+    return await this.withUserContext(input.userId, async (client) => {
+      const contractResult = await client.query(
+        `SELECT id FROM chain_mcp.contracts
+         WHERE tenant_id = $1 AND name = $2`,
+        [input.tenantId, input.name],
+      );
+      const contractRow = contractResult.rows[0];
+      if (!contractRow) {
+        return false;
+      }
+      const deleted = await client.query(
+        `DELETE FROM chain_mcp.contract_revisions
+         WHERE contract_id = $1 AND revision_hash = $2`,
+        [contractRow.id, input.revisionHash],
+      );
+      return (deleted.rowCount ?? 0) > 0;
+    });
+  }
+
+  async findBundlesReferencingContract(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly contractName: string;
+    readonly revisionHash?: string | undefined;
+  }): Promise<readonly string[]> {
+    return await this.withUserContext(input.userId, async (client) => {
+      const result =
+        input.revisionHash !== undefined
+          ? await client.query(
+              `SELECT DISTINCT b.slug
+               FROM chain_mcp.bundles b
+               JOIN chain_mcp.bundle_revisions br ON br.bundle_id = b.id
+               WHERE b.tenant_id = $1
+                 AND EXISTS (
+                   SELECT 1
+                   FROM jsonb_array_elements(COALESCE(br.definition->'tools', '[]'::jsonb)) AS tool
+                   WHERE tool->>'contract' = $2
+                     AND tool->>'revisionId' = $3
+                 )
+               ORDER BY b.slug ASC`,
+              [input.tenantId, input.contractName, input.revisionHash],
+            )
+          : await client.query(
+              `SELECT DISTINCT b.slug
+               FROM chain_mcp.bundles b
+               JOIN chain_mcp.bundle_revisions br ON br.bundle_id = b.id
+               WHERE b.tenant_id = $1
+                 AND EXISTS (
+                   SELECT 1
+                   FROM jsonb_array_elements(COALESCE(br.definition->'tools', '[]'::jsonb)) AS tool
+                   WHERE tool->>'contract' = $2
+                 )
+               ORDER BY b.slug ASC`,
+              [input.tenantId, input.contractName],
+            );
+      return result.rows.map((row) => String(row.slug));
+    });
+  }
+
   async listBundles(
     userId: string,
     tenantId: number,
@@ -919,6 +1070,120 @@ export class PostgresApiRepository implements ApiRepository {
       );
       const revision = mapBundleRevisionRow(revResult.rows[0]!);
       return { bundle: mapBundleRow(bundleRow, revision), revision };
+    });
+  }
+
+  async updateBundle(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly currentSlug: string;
+    readonly slug?: string | undefined;
+    readonly name?: string | undefined;
+    readonly description?: string | null | undefined;
+    readonly maxTools?: number | undefined;
+    readonly transport?: "http" | "stdio" | undefined;
+  }): Promise<BundleRecord> {
+    try {
+      return await this.withUserContext(input.userId, async (client) => {
+        const sets: string[] = ["updated_at = now()"];
+        const params: unknown[] = [input.tenantId, input.currentSlug];
+        if (input.slug !== undefined) {
+          params.push(input.slug);
+          sets.push(`slug = $${params.length}`);
+        }
+        if (input.name !== undefined) {
+          params.push(input.name);
+          sets.push(`name = $${params.length}`);
+        }
+        if (input.description !== undefined) {
+          params.push(input.description);
+          sets.push(`description = $${params.length}`);
+        }
+        if (input.maxTools !== undefined) {
+          params.push(input.maxTools);
+          sets.push(`max_tools = $${params.length}`);
+        }
+        if (input.transport !== undefined) {
+          params.push(input.transport);
+          sets.push(`transport = $${params.length}`);
+        }
+        const result = await client.query(
+          `UPDATE chain_mcp.bundles
+           SET ${sets.join(", ")}
+           WHERE tenant_id = $1 AND slug = $2
+           RETURNING id, tenant_id, slug, name, description, max_tools,
+                     transport, created_at, updated_at`,
+          params,
+        );
+        const row = result.rows[0];
+        if (!row) {
+          throw new RepositoryNotFoundError(
+            `Bundle '${input.currentSlug}' not found`,
+          );
+        }
+        const revResult = await client.query(
+          `SELECT id, bundle_id, revision_hash, definition, tool_count,
+                  required_scopes, created_at
+           FROM chain_mcp.bundle_revisions
+           WHERE bundle_id = $1
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1`,
+          [row.id],
+        );
+        const latestRevision = revResult.rows[0]
+          ? mapBundleRevisionRow(revResult.rows[0])
+          : undefined;
+        return mapBundleRow(row, latestRevision);
+      });
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new RepositoryConflictError(
+          `Bundle slug '${input.slug}' is already taken`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async deleteBundle(input: {
+    readonly userId: string;
+    readonly tenantId: number;
+    readonly slug: string;
+  }): Promise<boolean> {
+    return await this.withUserContext(input.userId, async (client) => {
+      const deleted = await client.query(
+        `DELETE FROM chain_mcp.bundles
+         WHERE tenant_id = $1 AND slug = $2`,
+        [input.tenantId, input.slug],
+      );
+      return (deleted.rowCount ?? 0) > 0;
+    });
+  }
+
+  async recordAuditEvent(input: {
+    readonly userId: string;
+    readonly tenantId?: number | undefined;
+    readonly method: string;
+    readonly path: string;
+    readonly statusCode: number;
+    readonly requestId?: string | undefined;
+    readonly correlationId?: string | undefined;
+  }): Promise<void> {
+    await this.withUserContext(input.userId, async (client) => {
+      await client.query(
+        `INSERT INTO chain_mcp.audit_events
+           (tenant_id, user_id, method, path, status_code, request_id, correlation_id)
+         VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)`,
+        [
+          input.tenantId ?? null,
+          input.userId,
+          input.method,
+          input.path,
+          input.statusCode,
+          input.requestId ?? null,
+          input.correlationId ?? null,
+        ],
+      );
     });
   }
 

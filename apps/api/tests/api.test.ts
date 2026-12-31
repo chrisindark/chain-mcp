@@ -426,6 +426,93 @@ function createMemoryRepository(): ApiRepository {
       }
       return { contract: { ...contract, latestRevision: revision }, revision };
     },
+    async updateContract(input) {
+      const idx = contracts.findIndex(
+        (c) => c.tenantId === input.tenantId && c.name === input.currentName,
+      );
+      if (idx === -1) {
+        throw new RepositoryNotFoundError(
+          `Contract '${input.currentName}' not found`,
+        );
+      }
+      if (
+        input.name !== undefined &&
+        input.name !== input.currentName &&
+        contracts.some(
+          (c) => c.tenantId === input.tenantId && c.name === input.name,
+        )
+      ) {
+        throw new RepositoryConflictError(
+          `Contract name '${input.name}' is already taken`,
+        );
+      }
+      const existing = contracts[idx]!;
+      const updated: ContractRecord = {
+        ...existing,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined
+          ? { description: input.description ?? undefined }
+          : {}),
+        ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+        ...(input.allowedHosts !== undefined
+          ? { allowedHosts: [...input.allowedHosts] }
+          : {}),
+        ...(input.allowInsecureHttp !== undefined
+          ? { allowInsecureHttp: input.allowInsecureHttp }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      contracts[idx] = updated;
+      const latestRevision = contractRevisions
+        .filter((r) => r.contractId === updated.id)
+        .at(-1);
+      return { ...updated, latestRevision };
+    },
+    async deleteContract({ tenantId, name }) {
+      const idx = contracts.findIndex(
+        (c) => c.tenantId === tenantId && c.name === name,
+      );
+      if (idx === -1) return false;
+      const [removed] = contracts.splice(idx, 1);
+      for (let i = contractRevisions.length - 1; i >= 0; i--) {
+        if (contractRevisions[i]!.contractId === removed!.id) {
+          contractRevisions.splice(i, 1);
+        }
+      }
+      return true;
+    },
+    async deleteContractRevision({ tenantId, name, revisionHash }) {
+      const contract = contracts.find(
+        (c) => c.tenantId === tenantId && c.name === name,
+      );
+      if (!contract) return false;
+      const idx = contractRevisions.findIndex(
+        (r) => r.contractId === contract.id && r.revisionHash === revisionHash,
+      );
+      if (idx === -1) return false;
+      contractRevisions.splice(idx, 1);
+      return true;
+    },
+    async findBundlesReferencingContract({
+      tenantId,
+      contractName,
+      revisionHash,
+    }) {
+      const refs = new Set<string>();
+      for (const bundle of bundles) {
+        if (bundle.tenantId !== tenantId) continue;
+        for (const rev of bundleRevisions) {
+          if (rev.bundleId !== bundle.id) continue;
+          const matches = rev.definition.tools.some(
+            (t) =>
+              t.contract === contractName &&
+              (revisionHash === undefined || t.revisionId === revisionHash),
+          );
+          if (matches) refs.add(bundle.slug);
+        }
+      }
+      return [...refs].sort();
+    },
     async listBundles(_userId, tenantId) {
       return bundles
         .filter((b) => b.tenantId === tenantId)
@@ -467,6 +554,17 @@ function createMemoryRepository(): ApiRepository {
           updatedAt: now,
         };
         bundles.push(bundle);
+      } else {
+        bundle = {
+          ...bundle,
+          name: input.name,
+          description: input.description,
+          maxTools: input.maxTools,
+          transport: input.transport,
+          updatedAt: now,
+        };
+        const idx = bundles.findIndex((b) => b.id === bundle!.id);
+        if (idx >= 0) bundles[idx] = bundle;
       }
       let revision = bundleRevisions.find(
         (r) =>
@@ -485,6 +583,59 @@ function createMemoryRepository(): ApiRepository {
         bundleRevisions.push(revision);
       }
       return { bundle: { ...bundle, latestRevision: revision }, revision };
+    },
+    async updateBundle(input) {
+      const idx = bundles.findIndex(
+        (b) => b.tenantId === input.tenantId && b.slug === input.currentSlug,
+      );
+      if (idx === -1) {
+        throw new RepositoryNotFoundError(
+          `Bundle '${input.currentSlug}' not found`,
+        );
+      }
+      if (
+        input.slug !== undefined &&
+        input.slug !== input.currentSlug &&
+        bundles.some(
+          (b) => b.tenantId === input.tenantId && b.slug === input.slug,
+        )
+      ) {
+        throw new RepositoryConflictError(
+          `Bundle slug '${input.slug}' is already taken`,
+        );
+      }
+      const existing = bundles[idx]!;
+      const updated: BundleRecord = {
+        ...existing,
+        ...(input.slug !== undefined ? { slug: input.slug } : {}),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined
+          ? { description: input.description ?? undefined }
+          : {}),
+        ...(input.maxTools !== undefined ? { maxTools: input.maxTools } : {}),
+        ...(input.transport !== undefined
+          ? { transport: input.transport }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      bundles[idx] = updated;
+      const latestRevision = bundleRevisions
+        .filter((r) => r.bundleId === updated.id)
+        .at(-1);
+      return { ...updated, latestRevision };
+    },
+    async deleteBundle({ tenantId, slug }) {
+      const idx = bundles.findIndex(
+        (b) => b.tenantId === tenantId && b.slug === slug,
+      );
+      if (idx === -1) return false;
+      const [removed] = bundles.splice(idx, 1);
+      for (let i = bundleRevisions.length - 1; i >= 0; i--) {
+        if (bundleRevisions[i]!.bundleId === removed!.id) {
+          bundleRevisions.splice(i, 1);
+        }
+      }
+      return true;
     },
   };
 }
@@ -1220,6 +1371,19 @@ describe("@chainmcp/api Fastify vertical slice", () => {
     expect(cfg.databaseConnectionTimeoutMs).toBe(8000);
     expect(cfg.databaseIdleTimeoutMs).toBe(10000);
     expect(cfg.databaseSslRejectUnauthorized).toBe(true);
+    expect(cfg.projectName).toBe("chain-mcp");
+    expect(cfg.version).toBe("0.2.0");
+    expect(cfg.appDbRole).toBe("chainmcp_app");
+
+    const customRoleConfig = loadApiConfig({
+      DATABASE_URL: "postgresql://appuser:secret@db.example.com/db",
+      PROJECT_NAME: "custom-service",
+      VERSION: "1.2.3",
+      APP_DB_ROLE: "appuser",
+    });
+    expect(customRoleConfig.projectName).toBe("custom-service");
+    expect(customRoleConfig.version).toBe("1.2.3");
+    expect(customRoleConfig.appDbRole).toBe("appuser");
     expect(cfg.trustProxy).toBe(false);
 
     const proxiedProd = loadApiConfig({
@@ -1772,6 +1936,164 @@ describe("@chainmcp/api organization invite edge cases", () => {
     } finally {
       await app.close();
       vi.useRealTimers();
+    }
+  });
+
+  it("supports updating and deleting contracts, revisions, and bundles with reference guards", async () => {
+    const repository = createMemoryRepository();
+    const app = await buildApp({
+      repository,
+      authenticator: createFakeAuth(),
+    });
+
+    try {
+      await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants",
+        headers: { authorization: "Bearer token-a" },
+        payload: { slug: "acme", name: "Acme" },
+      });
+
+      const v1 = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme/contracts",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          name: "petstore",
+          baseUrl: "https://api.example.com",
+          allowedHosts: ["api.example.com"],
+          specContent: PETSTORE_SPEC,
+          sourceKind: "paste",
+          strict: true,
+        },
+      });
+      expect(v1.statusCode).toBe(201);
+      const v1Hash = v1.json().revision.revisionHash as string;
+
+      const v2Spec = PETSTORE_SPEC.replace("List pets", "List all pets");
+      const v2 = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme/contracts",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          name: "petstore",
+          baseUrl: "https://api.example.com",
+          allowedHosts: ["api.example.com"],
+          specContent: v2Spec,
+          sourceKind: "paste",
+          strict: true,
+        },
+      });
+      expect(v2.statusCode).toBe(201);
+      const v2Hash = v2.json().revision.revisionHash as string;
+
+      // Create a bundle pinned to latest (v2)
+      const createdBundle = await app.inject({
+        method: "POST",
+        url: "/api/v1/tenants/acme/bundles",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          slug: "starter",
+          name: "Starter",
+          maxTools: 10,
+          transport: "http",
+          tools: [{ contract: "petstore", tool: "listPets" }],
+        },
+      });
+      expect(createdBundle.statusCode).toBe(201);
+
+      // Renaming or deleting a referenced contract fails closed with 409
+      const renameBlocked = await app.inject({
+        method: "PATCH",
+        url: "/api/v1/tenants/acme/contracts/petstore",
+        headers: { authorization: "Bearer token-a" },
+        payload: { name: "petstore-v2" },
+      });
+      expect(renameBlocked.statusCode).toBe(409);
+
+      const deleteContractBlocked = await app.inject({
+        method: "DELETE",
+        url: "/api/v1/tenants/acme/contracts/petstore",
+        headers: { authorization: "Bearer token-a" },
+      });
+      expect(deleteContractBlocked.statusCode).toBe(409);
+
+      // Updating baseUrl/allowedHosts succeeds even when referenced
+      const updateDest = await app.inject({
+        method: "PATCH",
+        url: "/api/v1/tenants/acme/contracts/petstore",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          baseUrl: "https://v2.example.com",
+          allowedHosts: ["v2.example.com"],
+        },
+      });
+      expect(updateDest.statusCode).toBe(200);
+      expect(updateDest.json().contract.baseUrl).toBe("https://v2.example.com");
+
+      // Deleting pinned v2 revision is blocked; deleting unpinned v1 succeeds
+      const deletePinnedRev = await app.inject({
+        method: "DELETE",
+        url: `/api/v1/tenants/acme/contracts/petstore/revisions/${v2Hash}`,
+        headers: { authorization: "Bearer token-a" },
+      });
+      expect(deletePinnedRev.statusCode).toBe(409);
+
+      const deleteOldRev = await app.inject({
+        method: "DELETE",
+        url: `/api/v1/tenants/acme/contracts/petstore/revisions/${v1Hash}`,
+        headers: { authorization: "Bearer token-a" },
+      });
+      expect(deleteOldRev.statusCode).toBe(200);
+      expect(deleteOldRev.json().deleted).toBe(true);
+
+      // Update bundle metadata and tools
+      const updatedBundle = await app.inject({
+        method: "PATCH",
+        url: "/api/v1/tenants/acme/bundles/starter",
+        headers: { authorization: "Bearer token-a" },
+        payload: {
+          name: "Starter Updated",
+          transport: "stdio",
+          maxTools: 20,
+          tools: [
+            { contract: "petstore", tool: "listPets" },
+            { contract: "petstore", tool: "createPet" },
+          ],
+        },
+      });
+      expect(updatedBundle.statusCode).toBe(200);
+      expect(updatedBundle.json().bundle.name).toBe("Starter Updated");
+      expect(updatedBundle.json().bundle.transport).toBe("stdio");
+      expect(updatedBundle.json().revision.toolCount).toBe(2);
+
+      // Delete bundle, then contract rename and delete succeed
+      const deletedBundle = await app.inject({
+        method: "DELETE",
+        url: "/api/v1/tenants/acme/bundles/starter",
+        headers: { authorization: "Bearer token-a" },
+      });
+      expect(deletedBundle.statusCode).toBe(200);
+      expect(deletedBundle.json().deleted).toBe(true);
+
+      const renameAllowed = await app.inject({
+        method: "PATCH",
+        url: "/api/v1/tenants/acme/contracts/petstore",
+        headers: { authorization: "Bearer token-a" },
+        payload: { name: "petstore-renamed" },
+      });
+      expect(renameAllowed.statusCode).toBe(200);
+      expect(renameAllowed.json().contract.name).toBe("petstore-renamed");
+
+      const deleteAllowed = await app.inject({
+        method: "DELETE",
+        url: "/api/v1/tenants/acme/contracts/petstore-renamed",
+        headers: { authorization: "Bearer token-a" },
+      });
+      expect(deleteAllowed.statusCode).toBe(200);
+      expect(deleteAllowed.json().deleted).toBe(true);
+    } finally {
+      await app.close();
     }
   });
 });

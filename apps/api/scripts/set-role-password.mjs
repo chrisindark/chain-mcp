@@ -29,6 +29,11 @@ async function main() {
   assertAppDbPasswordAllowed(password);
 
   const role = resolveAppDbRole();
+  if (role === "postgres") {
+    throw new Error(
+      "Refusing to rotate the password for the postgres owner/superuser role. Set APP_DB_ROLE to the least-privilege runtime role (default chainmcp_app).",
+    );
+  }
   const client = createMigrationClient(resolveMigrationDatabaseUrl());
 
   try {

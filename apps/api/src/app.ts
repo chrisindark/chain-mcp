@@ -15,6 +15,7 @@ import {
 
 import type { RequestAuthenticator } from "./auth.js";
 import { createRequireAuth } from "./plugins/auth.js";
+import { registerAuditHook } from "./plugins/audit.js";
 import {
   CORRELATION_ID_HEADER,
   REQUEST_ID_HEADER,
@@ -26,6 +27,7 @@ import { registerBundleRoutes } from "./routes/bundles.js";
 import { registerContractRoutes } from "./routes/contracts.js";
 import { registerHealthRoutes, type HealthCheckFn } from "./routes/health.js";
 import { registerMeRoutes } from "./routes/me.js";
+import { registerMetricsRoute } from "./routes/metrics.js";
 import { registerTenantRoutes } from "./routes/tenants.js";
 import type { ApiRepository } from "./types.js";
 
@@ -38,6 +40,8 @@ export interface BuildAppDependencies {
   readonly allowedOrigins?: readonly string[] | undefined;
   readonly trustProxy?: boolean | undefined;
   readonly generatorVersion?: string | undefined;
+  readonly projectName?: string | undefined;
+  readonly version?: string | undefined;
   readonly maxBodyBytes?: number | undefined;
   readonly enableApiDocs?: boolean | undefined;
   readonly rateLimitMax?: number | false | undefined;
@@ -137,8 +141,8 @@ export async function buildApp(
     openapi: {
       openapi: "3.1.0",
       info: {
-        title: "ChainMcp Control-Plane API",
-        version: deps.generatorVersion ?? "0.2.0",
+        title: `${deps.projectName ?? "chain-mcp"} Control-Plane API`,
+        version: deps.version ?? deps.generatorVersion ?? "0.2.0",
       },
       components: {
         securitySchemes: {
@@ -167,6 +171,7 @@ export async function buildApp(
   });
 
   registerErrorHandlers(app);
+  registerMetricsRoute(app);
 
   // Public routes
   await app.register(
@@ -181,6 +186,7 @@ export async function buildApp(
   await app.register(
     async (authScope) => {
       authScope.addHook("onRequest", createRequireAuth(deps.authenticator));
+      registerAuditHook(authScope, deps.repository);
       await registerMeRoutes(authScope);
       await registerTenantRoutes(authScope, { repository: deps.repository });
       await authScope.register(async (contractScope) => {

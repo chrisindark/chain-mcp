@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import {
@@ -8,6 +8,7 @@ import {
   RepositoryForbiddenError,
   RepositoryNotFoundError,
 } from "../db.js";
+import { paginateItems, PaginationQuerySchema } from "../pagination.js";
 import {
   AcceptInviteBodySchema,
   CreateInviteBodySchema,
@@ -46,6 +47,7 @@ function sendRepoError(reply: FastifyReply, error: unknown) {
 
 async function resolveTenantOrReply(
   repository: ApiRepository,
+  request: FastifyRequest,
   userId: string,
   tenantSlug: string,
   reply: FastifyReply,
@@ -57,6 +59,7 @@ async function resolveTenantOrReply(
     });
     return undefined;
   }
+  request.tenant = tenant;
   return tenant;
 }
 
@@ -73,13 +76,18 @@ export async function registerTenantRoutes(
         tags: ["tenants"],
         summary: "List organizations for the authenticated user",
         security: [{ bearerAuth: [] }],
+        querystring: PaginationQuerySchema,
       },
     },
     async (request, reply) => {
-      const tenants = await deps.repository.listTenantsForUser(
+      const allTenants = await deps.repository.listTenantsForUser(
         request.user!.id,
       );
-      return reply.code(200).send({ tenants });
+      const { items: tenants, pagination } = paginateItems(
+        allTenants,
+        request.query,
+      );
+      return reply.code(200).send({ tenants, pagination });
     },
   );
 
@@ -100,6 +108,7 @@ export async function registerTenantRoutes(
         slug: request.body.slug,
         name: request.body.name,
       });
+      request.tenant = tenant;
       return reply.code(201).send({ tenant });
     },
   );
@@ -119,6 +128,7 @@ export async function registerTenantRoutes(
       const userId = request.user!.id;
       const tenant = await resolveTenantOrReply(
         deps.repository,
+        request,
         userId,
         request.params.tenantSlug,
         reply,
@@ -153,6 +163,7 @@ export async function registerTenantRoutes(
       const userId = request.user!.id;
       const tenant = await resolveTenantOrReply(
         deps.repository,
+        request,
         userId,
         request.params.tenantSlug,
         reply,
@@ -197,6 +208,7 @@ export async function registerTenantRoutes(
       const userId = request.user!.id;
       const tenant = await resolveTenantOrReply(
         deps.repository,
+        request,
         userId,
         request.params.tenantSlug,
         reply,
@@ -267,6 +279,7 @@ export async function registerTenantRoutes(
       const userId = request.user!.id;
       const tenant = await resolveTenantOrReply(
         deps.repository,
+        request,
         userId,
         request.params.tenantSlug,
         reply,
@@ -324,6 +337,7 @@ export async function registerTenantRoutes(
       const userId = request.user!.id;
       const tenant = await resolveTenantOrReply(
         deps.repository,
+        request,
         userId,
         request.params.tenantSlug,
         reply,

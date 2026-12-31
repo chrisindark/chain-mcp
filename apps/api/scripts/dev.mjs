@@ -43,8 +43,10 @@ const tscWatch = spawn(
   { cwd: appDir, stdio: "inherit" },
 );
 
+// Node evaluates multiple --env-file-if-exists flags left-to-right where later
+// files override earlier ones, so reverse resolveEnvFiles()'s highest-to-lowest order.
 const serverArgs = [
-  ...envFiles.map((file) => `--env-file-if-exists=${file}`),
+  ...[...envFiles].reverse().map((file) => `--env-file-if-exists=${file}`),
   "--watch",
   "dist/server.js",
 ];

@@ -95,7 +95,23 @@ async function applyConfiguredAppPassword(client) {
     [role],
   );
   if (exists.rowCount === 0) {
+    if (role !== "chainmcp_app") {
+      throw new Error(
+        `APP_DB_ROLE '${role}' does not exist. The current migrations create the least-privilege role chainmcp_app; either use that role or create/configure '${role}' and its RLS policies explicitly.`,
+      );
+    }
     return;
+  }
+  if (role === "postgres") {
+    console.log(
+      "Skipping password rotation for the postgres owner role (migrations use it directly).",
+    );
+    return;
+  }
+  if (role !== "chainmcp_app") {
+    console.warn(
+      `Warning: RLS policies and grants are provisioned for chainmcp_app; ensure '${role}' has equivalent grants/policies.`,
+    );
   }
   const password = process.env.APP_DB_PASSWORD?.trim();
   if (!password) {

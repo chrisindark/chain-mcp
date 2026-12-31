@@ -14,7 +14,9 @@ export {
   type BundleDestinationPolicy,
 } from "./bundle-export.js";
 export {
+  DEFAULT_APP_DB_ROLE,
   inferDatabaseSsl,
+  isProductionEnv,
   loadApiConfig,
   stripSslQueryParams,
 } from "./config.js";

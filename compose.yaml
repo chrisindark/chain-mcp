@@ -48,6 +48,7 @@ services:
       DIRECT_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-chainmcp}
       DATABASE_SSL: "false"
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
+      APP_DB_ROLE: ${APP_DB_ROLE:-chainmcp_app}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:-chainmcp_app}
     depends_on:
       postgres:
@@ -72,7 +73,7 @@ services:
       NODE_ENV: development
       HOST: 0.0.0.0
       PORT: 4000
-      DATABASE_URL: postgresql://chainmcp_app:${APP_DB_PASSWORD:-chainmcp_app}@postgres:5432/${POSTGRES_DB:-chainmcp}
+      DATABASE_URL: postgresql://${APP_DB_ROLE:-chainmcp_app}:${APP_DB_PASSWORD:-chainmcp_app}@postgres:5432/${POSTGRES_DB:-chainmcp}
       DIRECT_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-chainmcp}
       MIGRATION_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-chainmcp}
       DATABASE_SSL: "false"

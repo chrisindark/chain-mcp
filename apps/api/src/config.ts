@@ -2,6 +2,8 @@ import type { ApiConfig } from "./types.js";
 
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const DEFAULT_APP_DB_PASSWORD = "chainmcp_app";
+export const DEFAULT_APP_DB_ROLE = "chainmcp_app";
+const ROLE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const SSL_QUERY_PARAMS = new Set([
   "ssl",
   "sslcert",
@@ -59,7 +61,7 @@ function parseOrigins(raw: string | undefined): readonly string[] {
   return origins;
 }
 
-function isProductionEnv(
+export function isProductionEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
   const nodeEnv = env.NODE_ENV?.trim().toLowerCase();
@@ -179,13 +181,24 @@ export function loadApiConfig(
   })();
   const trustProxy = parseOptionalBoolean(env.TRUST_PROXY) ?? isVercel;
   const generatorVersion = env.CHAINMCP_GENERATOR_VERSION?.trim() || undefined;
+  const projectName = env.PROJECT_NAME?.trim() || "chain-mcp";
+  const version = env.VERSION?.trim() || "0.2.0";
+  const appDbRole = (() => {
+    const candidate = env.APP_DB_ROLE?.trim() || DEFAULT_APP_DB_ROLE;
+    if (!ROLE_PATTERN.test(candidate)) {
+      throw new Error(
+        "APP_DB_ROLE must be a simple PostgreSQL identifier of at most 63 characters",
+      );
+    }
+    return candidate;
+  })();
   const enableApiDocs =
     env.ENABLE_API_DOCS === "true" ||
     (env.ENABLE_API_DOCS !== "false" && !production);
 
   if (production && databaseUrl && usesDefaultAppDbPassword(databaseUrl)) {
     throw new Error(
-      "Insecure production configuration: DATABASE_URL uses the public default password for `chainmcp_app`. " +
+      `Insecure production configuration: DATABASE_URL uses the public default password for \`${appDbRole}\`. ` +
         "Run `pnpm --filter @chainmcp/api db:set-role-password` with a strong APP_DB_PASSWORD, then update DATABASE_URL to match.",
     );
   }
@@ -219,5 +232,8 @@ export function loadApiConfig(
     generatorVersion,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     enableApiDocs,
+    projectName,
+    version,
+    appDbRole,
   };
 }

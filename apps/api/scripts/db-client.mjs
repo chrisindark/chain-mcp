@@ -6,8 +6,9 @@ import { API_ROOT, loadApiEnv } from "./env.mjs";
 
 export { API_ROOT, loadApiEnv };
 export const MIGRATIONS_DIR = path.join(API_ROOT, "migrations");
-export const APP_DB_ROLE = "chainmcp_app";
+export const DEFAULT_APP_DB_ROLE = "chainmcp_app";
 export const DEFAULT_APP_DB_PASSWORD = "chainmcp_app";
+const ROLE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 
 const SSL_QUERY_PARAMS = new Set([
   "ssl",
@@ -21,7 +22,14 @@ const SSL_QUERY_PARAMS = new Set([
 ]);
 
 export function resolveAppDbRole() {
-  return APP_DB_ROLE;
+  loadApiEnv();
+  const role = process.env.APP_DB_ROLE?.trim() || DEFAULT_APP_DB_ROLE;
+  if (!ROLE_PATTERN.test(role)) {
+    throw new Error(
+      "APP_DB_ROLE must be a simple PostgreSQL identifier of at most 63 characters.",
+    );
+  }
+  return role;
 }
 
 export function isProductionRuntime(env = process.env) {

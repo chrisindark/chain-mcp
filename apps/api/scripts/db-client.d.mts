@@ -1,6 +1,6 @@
 export declare const API_ROOT: string;
 export declare const MIGRATIONS_DIR: string;
-export declare const APP_DB_ROLE: string;
+export declare const DEFAULT_APP_DB_ROLE: string;
 export declare const DEFAULT_APP_DB_PASSWORD: string;
 
 export declare function resolveAppDbRole(): string;

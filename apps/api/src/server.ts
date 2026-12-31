@@ -5,6 +5,7 @@ import {
 } from "./auth.js";
 import { loadApiConfig } from "./config.js";
 import { PostgresApiRepository } from "./db.js";
+import { API_LOGGER_OPTIONS } from "./logger.js";
 import { pingRedisUrl } from "./readiness.js";
 
 const host = process.env.HOST?.trim() || "127.0.0.1";
@@ -19,23 +20,17 @@ const authenticator = supabaseConfigured
   ? createSupabaseAuthenticator(config)
   : createUnconfiguredAuthenticator();
 
-if (!supabaseConfigured) {
-  console.warn(
-    "chainmcp-api: SUPABASE_URL / SUPABASE_JWKS_URI not set; protected routes will fail closed with 401.",
-  );
-}
-
 const app = await buildApp({
   repository,
   authenticator,
   allowedOrigins: config.allowedOrigins,
   trustProxy: config.trustProxy,
   generatorVersion: config.generatorVersion,
+  projectName: config.projectName,
+  version: config.version,
   maxBodyBytes: config.maxBodyBytes,
   enableApiDocs: config.enableApiDocs,
-  logger: {
-    redact: ["req.headers.authorization", "req.headers.cookie"],
-  },
+  logger: API_LOGGER_OPTIONS,
   healthCheck: async () => {
     const dbOk = await repository.ping();
     const redisStatus = config.redisUrl
@@ -54,6 +49,12 @@ const app = await buildApp({
     };
   },
 });
+
+if (!supabaseConfigured) {
+  app.log.warn(
+    "chainmcp-api: SUPABASE_URL / SUPABASE_JWKS_URI not set; protected routes will fail closed with 401.",
+  );
+}
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, "shutting down chainmcp-api");
@@ -74,6 +75,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 await app.listen({ host, port });
 app.log.info(
   {
+    project: config.projectName,
+    version: config.version,
+    appDbRole: config.appDbRole,
     supabaseAuth: supabaseConfigured ? "configured" : "not_configured",
     redis: config.redisUrl ? "configured" : "not_configured",
     corsOrigins: config.allowedOrigins.length,
