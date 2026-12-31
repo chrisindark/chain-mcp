@@ -1,0 +1,60 @@
+services:
+  - type: web
+    name: chainmcp-api
+    runtime: docker
+    plan: free
+    branch: staging
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "4000"
+      - key: PROJECT_NAME
+        value: chain-mcp
+      - key: APP_DB_ROLE
+        value: chainmcp_app
+      - key: DATABASE_SSL
+        value: "true"
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "true"
+      - key: DATABASE_POOL_MAX
+        value: "2"
+      - key: DATABASE_CONNECTION_TIMEOUT_MS
+        value: "8000"
+      - key: DATABASE_IDLE_TIMEOUT_MS
+        value: "10000"
+      - key: SUPABASE_JWT_AUDIENCE
+        value: authenticated
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ENABLE_API_DOCS
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: MIGRATION_DATABASE_URL
+        sync: false
+      - key: APP_DB_PASSWORD
+        sync: false
+      - key: DATABASE_SSL_ROOT_CERT
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_JWKS_URI
+        sync: false
+      - key: SUPABASE_JWT_ISSUER
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: CHAINMCP_GENERATOR_VERSION
+        sync: false
