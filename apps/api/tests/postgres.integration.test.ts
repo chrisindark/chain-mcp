@@ -388,4 +388,146 @@ describePostgres("PostgresApiRepository (integration)", () => {
       await rls.end();
     }
   });
+
+  it("enforces append-only and tenant-scoped RLS policies on audit_events", async () => {
+    const owner = await repository.createTenant({
+      userId: USER_A,
+      email: "audit-owner@example.com",
+      slug: "audit-org",
+      name: "Audit Org",
+    });
+    const inviteToken = "audit-member-token";
+    await repository.createTenantInvite({
+      userId: USER_A,
+      tenantId: owner.id,
+      email: "audit-member@example.com",
+      role: "member",
+      tokenHash: hashToken(inviteToken),
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await repository.acceptTenantInvite({
+      userId: USER_B,
+      email: "audit-member@example.com",
+      tokenHash: hashToken(inviteToken),
+    });
+
+    // Repository writes both tenant-scoped and tenant-less events
+    await repository.recordAuditEvent({
+      userId: USER_A,
+      tenantId: owner.id,
+      method: "POST",
+      path: "/api/v1/tenants/:tenantSlug/contracts",
+      statusCode: 201,
+      requestId: "req-audit-1",
+      correlationId: "corr-audit-1",
+    });
+    await repository.recordAuditEvent({
+      userId: USER_A,
+      method: "POST",
+      path: "/api/v1/tenants",
+      statusCode: 201,
+      requestId: "req-audit-2",
+      correlationId: "corr-audit-2",
+    });
+
+    const rls = new Client({ connectionString: tempDatabaseUrl });
+    await rls.connect();
+    try {
+      // Actor sees both own tenant-scoped and tenant-less events
+      await rls.query("BEGIN");
+      await rls.query("SET LOCAL ROLE chainmcp_app");
+      await rls.query("SELECT set_config('app.current_user_id', $1, true)", [
+        USER_A,
+      ]);
+      const actorRows = await rls.query(
+        `SELECT request_id, tenant_id, user_id
+         FROM chain_mcp.audit_events
+         WHERE request_id IN ('req-audit-1', 'req-audit-2')
+         ORDER BY request_id`,
+      );
+      expect(actorRows.rows.map((row) => row.request_id)).toEqual([
+        "req-audit-1",
+        "req-audit-2",
+      ]);
+
+      // Actor can insert for self
+      await expect(
+        rls.query(
+          `INSERT INTO chain_mcp.audit_events
+             (tenant_id, user_id, method, path, status_code, request_id)
+           VALUES ($1, $2::uuid, 'PATCH', '/api/v1/tenants/:tenantSlug/bundles/:bundleSlug', 200, 'req-audit-self')`,
+          [owner.id, USER_A],
+        ),
+      ).resolves.toMatchObject({ rowCount: 1 });
+
+      // Actor cannot spoof another user_id
+      await expect(
+        rls.query(
+          `INSERT INTO chain_mcp.audit_events
+             (tenant_id, user_id, method, path, status_code, request_id)
+           VALUES ($1, $2::uuid, 'DELETE', '/api/v1/tenants/:tenantSlug/bundles/:bundleSlug', 200, 'req-audit-spoof')`,
+          [owner.id, USER_B],
+        ),
+      ).rejects.toThrow(/row-level security/i);
+      await rls.query("ROLLBACK");
+
+      // Append-only: UPDATE and DELETE are revoked for chainmcp_app
+      await rls.query("BEGIN");
+      await rls.query("SET LOCAL ROLE chainmcp_app");
+      await rls.query("SELECT set_config('app.current_user_id', $1, true)", [
+        USER_A,
+      ]);
+      await expect(
+        rls.query(
+          `UPDATE chain_mcp.audit_events SET status_code = 500 WHERE request_id = 'req-audit-1'`,
+        ),
+      ).rejects.toThrow(/permission denied/i);
+      await rls.query("ROLLBACK");
+
+      await rls.query("BEGIN");
+      await rls.query("SET LOCAL ROLE chainmcp_app");
+      await rls.query("SELECT set_config('app.current_user_id', $1, true)", [
+        USER_A,
+      ]);
+      await expect(
+        rls.query(
+          `DELETE FROM chain_mcp.audit_events WHERE request_id = 'req-audit-1'`,
+        ),
+      ).rejects.toThrow(/permission denied/i);
+      await rls.query("ROLLBACK");
+
+      // Same-tenant member sees tenant-scoped event, NOT actor's tenant-less event
+      await rls.query("BEGIN");
+      await rls.query("SET LOCAL ROLE chainmcp_app");
+      await rls.query("SELECT set_config('app.current_user_id', $1, true)", [
+        USER_B,
+      ]);
+      const memberRows = await rls.query(
+        `SELECT request_id
+         FROM chain_mcp.audit_events
+         WHERE request_id IN ('req-audit-1', 'req-audit-2')
+         ORDER BY request_id`,
+      );
+      expect(memberRows.rows.map((row) => row.request_id)).toEqual([
+        "req-audit-1",
+      ]);
+      await rls.query("ROLLBACK");
+
+      // Outsider sees neither event
+      await rls.query("BEGIN");
+      await rls.query("SET LOCAL ROLE chainmcp_app");
+      await rls.query("SELECT set_config('app.current_user_id', $1, true)", [
+        USER_C,
+      ]);
+      const outsiderRows = await rls.query(
+        `SELECT request_id
+         FROM chain_mcp.audit_events
+         WHERE request_id IN ('req-audit-1', 'req-audit-2')`,
+      );
+      expect(outsiderRows.rows).toHaveLength(0);
+      await rls.query("ROLLBACK");
+    } finally {
+      await rls.end();
+    }
+  });
 });
