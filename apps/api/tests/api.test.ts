@@ -1241,6 +1241,49 @@ describe("@chainmcp/api Fastify vertical slice", () => {
     }
   });
 
+  it("serves liveness without calling dependency health checks", async () => {
+    const healthCheck = vi.fn(async () => ({
+      ok: false,
+      checks: { database: "down", redis: "down" },
+    }));
+    const app = await buildApp({
+      repository: createMemoryRepository(),
+      authenticator: createFakeAuth(),
+      healthCheck,
+    });
+
+    try {
+      const live = await app.inject({
+        method: "GET",
+        url: "/api/v1/health/live",
+      });
+      expect(live.statusCode).toBe(200);
+      expect(live.json()).toEqual({ ok: true, service: "chainmcp-api" });
+      expect(healthCheck).not.toHaveBeenCalled();
+
+      const readiness = await app.inject({
+        method: "GET",
+        url: "/api/v1/health",
+      });
+      expect(readiness.statusCode).toBe(503);
+      expect(healthCheck).toHaveBeenCalledTimes(1);
+
+      healthCheck.mockRejectedValueOnce(new Error("dependencies unavailable"));
+      const liveWhileThrowing = await app.inject({
+        method: "GET",
+        url: "/api/v1/health/live",
+      });
+      expect(liveWhileThrowing.statusCode).toBe(200);
+      expect(liveWhileThrowing.json()).toEqual({
+        ok: true,
+        service: "chainmcp-api",
+      });
+      expect(healthCheck).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("generates OpenAPI 3.1 docs via @fastify/swagger and rate-limits non-health routes", async () => {
     const app = await buildApp({
       repository: createMemoryRepository(),

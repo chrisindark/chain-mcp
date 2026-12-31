@@ -33,4 +33,18 @@ export async function registerHealthRoutes(
       return reply.code(200).send({ ok: true, service: "chainmcp-api" });
     },
   );
+
+  typed.get(
+    "/health/live",
+    {
+      config: { rateLimit: false },
+      schema: {
+        tags: ["system"],
+        summary: "Dependency-free liveness probe",
+      },
+    },
+    async (_request, reply) => {
+      return reply.code(200).send({ ok: true, service: "chainmcp-api" });
+    },
+  );
 }
