@@ -27,6 +27,7 @@
     "test:rules": "node --test eslint-rules/no-blocking-io.test.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "docs:check": "node scripts/check-doc-capabilities.mjs",
+    "docs:links": "node scripts/check-doc-links.mjs",
     "conformance:inspector": "node scripts/inspector-conformance.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

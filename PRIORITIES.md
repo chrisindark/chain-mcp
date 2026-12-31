@@ -1,6 +1,6 @@
 # ChainMcp Priorities — Local-First Path to 1.0
 
-**Status:** pre-1.0 (`0.12.x`)
+**Status:** pre-1.0 (`0.13.0`)
 **Baseline:** `pnpm check` green (format, lint, build, typecheck, all workspace tests, SBOM, version sync).
 **Scope:** all workspace packages and capabilities. Published releases are on the public npm registry under the `@chainmcp` scope.
 
@@ -763,11 +763,13 @@ Tests: `packages/cli/tests/studio.test.ts`, `packages/cli/tests/zip.test.ts`,
 
 ### P1-14 — Managed hosting, domains, and billing
 
-**Status: planned.** Second hosting stage: provision a dedicated cloud VM and
-domain per tenant/bundle, surface the endpoint and connection status in Studio,
-and meter usage for billing. Requires deployment orchestration, secret
-provisioning, per-bundle MCP endpoint routing, and billing integration beyond
-the current self-hosted gateway.
+**Status: deferred (2026-12-31).** Explicitly deferred out of scope for now: the
+project and its own MCP servers are hosted separately, and beta users receive
+the exported standalone server code (`P1-13`) to self-host their own MCP
+servers instead of paid managed hosting. Revisit only with a new decision and
+an ADR. Original scope: provision a dedicated cloud VM and domain per
+tenant/bundle, surface the endpoint and connection status in Studio, and meter
+usage for billing.
 
 ### P1-15 — Bundle-scoped MCP serving and Studio connect panel
 
@@ -957,6 +959,10 @@ No `chainmcp doctor`, no `chainmcp config explain` (also P0-4), and `serve`/`exp
 - Docker workflow builds and runs Trivy scan on PRs/push.
 - Weekly scheduled scan is configured.
 - Dependabot PRs are triaged and labeled without auto-merging.
+
+### P2-10 — CI Cross-Repo Parity & Pinning Fixes
+
+**Status: done (2026-12-29).** Added `scripts/check-doc-links.mjs` (zero-dependency Node ESM Markdown link/anchor/conflict-marker guard, wired into `pnpm docs:links` and `.github/workflows/ci.yml`) and fixed two absolute `file:///` links in `docs/migration-and-rollback.md` and `docs/troubleshooting.md`. Added `.github/workflows/sync-labels.yml` (from `nexestate`) and `/deploy` Docker updates in `.github/dependabot.yml`. Pinned `aquasecurity/trivy-action@master` to `@v0.36.0` (with explicit `exit-code: "0"` and `concurrency`) in `.github/workflows/docker.yml`. Added `concurrency`, `fail-on-severity: high` + `comment-summary-in-pr: always` on `dependency-review-action@v5`, and aligned `postgres-integration`/`ha-integration` action pins (`pnpm/action-setup@v5`, `actions/setup-node@v7`) in `.github/workflows/ci.yml`. Switched `.github/workflows/dependabot-automation.yml` from `pull_request` to `pull_request_target` with `contents: read`, `pull-requests: write`, `issues: write` (no checkout); **auto-merge remains explicitly commented out / disabled** pending manual review.
 
 ---
 
@@ -1229,6 +1235,7 @@ Do not start these without a new decision and an ADR.
 
 - **npm publishing, provenance, and registry smoke tests.** Complete (published at 0.3.0 with signed provenance across all 15 packages).
 - **Hosted SaaS control plane, usage metering, audit UI.** Out of scope per `AGENTS.md`.
+- **Managed hosting, domains, and billing (`P1-14`).** Deferred (2026-12-31): the project and its own MCP servers are hosted separately, and beta users receive the exported standalone server code (`P1-13`) to run their own MCP servers without paid managed hosting infrastructure.
 - **PostgreSQL operations beyond the driver.** `PostgresStorageDriver` ships per ADR 0034, and the Milestone 15 multi-replica data-plane load test now runs in CI (`docs/high-availability.md`). Cross-replica cache reuse is available through content-addressed revision IDs (`revisionIds: "content"`, ADR 0035). The opt-in persisted revision registry (ADR 0037) additionally shares revision records and active pointers so activation, rollback, and disable converge across replicas; executable handlers and upstream credentials stay process-local, and boot publication reasserts configured content over an earlier rollback. PostgreSQL schema changes are versioned through a forward-only startup migration runner (ADR 0036); SQLite remains unversioned. Operating a highly available Postgres cluster (automatic failover, cross-region topology) remains deferred.
 - **OAuth authorization-code and refresh-token flows, token introspection, OIDC discovery, cross-process revocation.** Client-credentials only.
 - **Approval gates / human-in-the-loop for sensitive tools.**

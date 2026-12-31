@@ -81,7 +81,7 @@ console.log(`Reactivated revision: ${reactivated.revisionId}`);
 
 ## 3. Cache Migration & Invalidation
 
-ChainMcp implements strict cache key versioning ([ADR 0005](file:///Users/christopherpaul/projects/chain-mcp/docs/adr/0005-versioned-hashed-cache-keys.md)):
+ChainMcp implements strict cache key versioning ([ADR 0005](adr/0005-versioned-hashed-cache-keys.md)):
 
 1. **Automatic Revision Partitioning:**
    - Every cache key hashes `contractRevision`, `tenantId`, `principalId`, and the authorization partition.

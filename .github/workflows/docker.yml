@@ -4,18 +4,24 @@ on:
   push:
     branches: [master, staging]
     paths:
-      - "deploy/**"
+      - "apps/api/**"
+      - "apps/web/**"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/docker.yml"
   pull_request:
     paths:
-      - "deploy/**"
+      - "apps/api/**"
+      - "apps/web/**"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/docker.yml"
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,8 +29,20 @@ permissions:
 
 jobs:
   build-and-scan:
-    name: Build & Trivy Vulnerability Scan
+    name: Build & Trivy Scan (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: api
+            dockerfile: ./apps/api/Dockerfile
+            image: chainmcp-api:scan
+            sarif: trivy-api.sarif
+          - target: web
+            dockerfile: ./apps/web/Dockerfile
+            image: chainmcp-web:scan
+            sarif: trivy-web.sarif
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -36,20 +54,22 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./deploy/Dockerfile
+          file: ${{ matrix.dockerfile }}
           load: true
-          tags: chainmcp:scan
+          tags: ${{ matrix.image }}
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: "chainmcp:scan"
+          image-ref: ${{ matrix.image }}
           format: "sarif"
-          output: "trivy-results.sarif"
+          output: ${{ matrix.sarif }}
           severity: "CRITICAL,HIGH"
+          exit-code: "0" # report, don't block; tune after triage
 
       - name: Upload Trivy scan results to GitHub Security
         uses: github/codeql-action/upload-sarif@v3
         if: success()
         with:
-          sarif_file: "trivy-results.sarif"
+          sarif_file: ${{ matrix.sarif }}
+          category: trivy-${{ matrix.target }}
