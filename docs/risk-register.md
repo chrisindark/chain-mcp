@@ -12,7 +12,7 @@ clients. Issue trackers over-represent edge cases from large deployments, so the
 are useful as a list of failure modes and test fixtures, not as a priority list.
 Severity labels copied from a source tracker are not our priority. The raw
 triage and the remediation work queue have been retired; active work lives in
-`PRIORITIES.md`.
+`ROADMAP.md`.
 
 ## Intake gate
 
