@@ -335,10 +335,14 @@ layout. To deploy `examples/vercel-mcp` standalone, mount
   and may use the transaction pooler. Set `CHAINMCP_GENERATOR_VERSION` if you
   want to pin the `@chainmcp/*` version written into exported zip archives;
   otherwise it is read from the CLI package manifest.
-- **Health checks:** local/Docker `/api/v1/health` checks Postgres, Redis when
-  `REDIS_URL` is configured, and Supabase config. On Vercel it checks Postgres
-  and reports Redis as `not_configured` unless `REDIS_URL` is set; confirm the
-  endpoint after each preview/production deploy.
+- **Health checks:** `apps/api` exposes two probes. `/api/v1/health` is the
+  readiness/dependency check: it checks Postgres, Redis when `REDIS_URL` is
+  configured, and Supabase config, and returns `503` when Postgres (or a
+  configured Redis) is unreachable. `/api/v1/health/live` is the
+  dependency-free liveness probe used by the container `HEALTHCHECK`,
+  `render.yaml`, and `railway.json`. On Vercel the readiness check checks
+  Postgres and reports Redis as `not_configured` unless `REDIS_URL` is set;
+  confirm the endpoint after each preview/production deploy.
 
 Git-triggered builds for `apps/api` and `apps/web` are restricted to `main`,
 `master` (production), and `staging` (preview): `git.deploymentEnabled` in each
