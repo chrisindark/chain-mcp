@@ -1,4 +1,5 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -33,6 +34,7 @@ import {
 } from "../src/index.js";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
+const API_DOCKERFILE_URL = new URL("../Dockerfile", import.meta.url);
 
 function signTestRs256(
   payload: Record<string, unknown>,
@@ -1282,6 +1284,24 @@ describe("@chainmcp/api Fastify vertical slice", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("probes the dependency-free liveness endpoint in the container HEALTHCHECK", async () => {
+    const dockerfile = await readFile(API_DOCKERFILE_URL, "utf8");
+    const lines = dockerfile.split("\n");
+    const start = lines.findIndex((line) => line.startsWith("HEALTHCHECK"));
+    expect(start).toBeGreaterThanOrEqual(0);
+    const healthcheckLines: string[] = [];
+    for (let i = start; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      healthcheckLines.push(line);
+      if (!line.trimEnd().endsWith("\\")) {
+        break;
+      }
+    }
+    const healthcheck = healthcheckLines.join("\n");
+    expect(healthcheck).toContain("/api/v1/health/live");
+    expect(healthcheck).not.toMatch(/\/api\/v1\/health(?![/\w-])/);
   });
 
   it("generates OpenAPI 3.1 docs via @fastify/swagger and rate-limits non-health routes", async () => {

@@ -343,6 +343,12 @@ layout. To deploy `examples/vercel-mcp` standalone, mount
   `render.yaml`, and `railway.json`. On Vercel the readiness check checks
   Postgres and reports Redis as `not_configured` unless `REDIS_URL` is set;
   confirm the endpoint after each preview/production deploy.
+- **Deployment blueprints:** `render.yaml` defines the `chainmcp-api` web
+  service (Docker runtime on the `staging` branch, built from
+  `./apps/api/Dockerfile`) with `healthCheckPath: /api/v1/health/live`, and
+  `railway.json` builds the same Dockerfile with `deploy.healthcheckPath` set
+  to the same liveness path. Neither blueprint provisions a database; both
+  rely on the `apps/api` environment variables documented above.
 
 Git-triggered builds for `apps/api` and `apps/web` are restricted to `main`,
 `master` (production), and `staging` (preview): `git.deploymentEnabled` in each
