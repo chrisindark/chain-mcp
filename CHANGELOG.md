@@ -4,6 +4,48 @@ All notable project changes are recorded here.
 
 The project is pre-release. Versions and release dates must reflect actual published artifacts.
 
+## 0.14.0 — 2026-12-31
+
+### Added
+
+- **Source intake persistence and editable bundle revisions (P1-11, P1-12):** `@chainmcp/gateway`, `@chainmcp/admin`, and `@chainmcp/cli` add unbound spec sources with destination policy and derived contract names, persisted source revision history with activate/rollback and draft tool visibility, Studio revision store wiring and restart restore for sources and bundles, fully editable bundle definitions with stale source-pin detection, revision and candidate diffs, latest-pin refresh previews, and Studio controls to reopen saved bundles, diff changes, and publish next versions.
+- **Self-hosted bundle zip export (P1-13):** `@chainmcp/admin` gains a `bundleExporter` hook and authenticated export route, and `@chainmcp/cli` provides a standalone archive generator with materialized OpenAPI sources, descriptors, manifest artifacts, Dockerfile, env placeholders, and a deployment README, plus connect-panel snippets and a Download self-hosted zip action. `@chainmcp/cli` exports `createBundleZipArchive` and `createZipArchive` and accepts an optional generator version override for control-plane callers.
+- **Bundle-scoped MCP serving (P1-15):** each active bundle can be served as an authenticated, bundle-scoped MCP endpoint on the Studio server (`/mcp/{tenant}/{bundleId}`) via a dynamic scoped gateway runtime, with connect and `tools/list` self-test APIs, remote Streamable HTTP snippets with `CHAINMCP_TOKEN` guidance, and Studio Connect MCP / Test `tools/list` panel actions.
+- **Bundle and revision metrics insights (P1-16):** adds bundle/revision telemetry attribution, additive storage migrations and filters, local Studio telemetry capture, bundle metrics/insights/compare APIs, and a Studio Insights panel with evidence-backed next-version suggestions applied through the existing composer/proposal flow.
+- **Control-plane API and web app:** adds the private `@chainmcp/api` (Fastify) and `@chainmcp/web` (Next.js) apps with correlation IDs, Supabase Auth pages and session handling, organization membership and invite management, tenant/contract/bundle CRUD lifecycle, dashboard UX, an append-only audit trail, metrics endpoints, and Sentry hardening.
+- **Supabase JWKS JWT verifier preset:** `@chainmcp/server` adds `createSupabaseJwtVerifier`, deriving the JWKS URI (`<supabaseUrl>/auth/v1/.well-known/jwks.json`) and issuer from `supabaseUrl`; `@chainmcp/config` exposes the `jwt.provider: "supabase"` / `jwt.supabaseUrl` preset and dotted `tenantClaim` paths so JWT claims such as `app_metadata.organization_id` resolve. ES256 signatures are verified as IEEE P1363.
+- **MCP tool annotations from HTTP metadata:** `@chainmcp/compiler` derives `readOnlyHint`, `destructiveHint`, and `idempotentHint` from the operation's HTTP method (`deriveToolAnnotations`), `@chainmcp/core` carries optional `annotations` on `ToolDefinition`, and `@chainmcp/executor`/`@chainmcp/server` populate and emit them in `tools/list`.
+- **OpenAPI credential header normalization:** the compiler treats credential-carrying header parameters (`Authorization`, `X-API-Key`, and similar) as authentication metadata rather than model-supplied inputs. The default `authHeaderPolicy: "map"` strips them and maps each to a matching declared security scheme or synthesized `apiKey`/HTTP Bearer scheme, while `"strip"` and `"reject"` remain available; transport headers remain hard errors.
+- **Curated coalition bundle examples:** adds `examples/coalition` with three OpenAPI contracts and curated bundle definitions plus CLI verification tests.
+
+### Documentation
+
+- Updated `docs/studio.md`, `docs/deployment.md`, `docs/openapi-support.md`, `docs/authentication.md`, and package API docs for the bundle workflow, control-plane apps, Supabase JWT preset, tool annotations, and credential header handling. Consolidated `PRIORITIES.md` into `ROADMAP.md`, removed `PRIORITIES.md`, and added the `pnpm docs:links` check.
+
+## 0.13.0 — 2026-12-23
+
+### Added
+
+- **Curated tool-bundle workflow (P1-10):** `@chainmcp/gateway`, `@chainmcp/admin`, and `@chainmcp/cli` complete curated tool bundles: bundle preview with exact declarations and configured-tokenizer cost, HITL bundle proposals with diff/savings and approve/reject (`rejected` revision status), bundle-scoped snippets and `eject --bundle`, meta-MCP bundle tools, and the Studio **Bundles** panel (spec file/paste/URL intake, source inventory with duplicate detection, composer controls, live preview, direct/proposal publishing, revision lifecycle, and export).
+
+### Documentation
+
+- Updated ADR 0038 and `docs/declarative-admin.md` for the bundle workflow, refreshed the `@chainmcp/admin` and `@chainmcp/gateway` API docs, and updated release status references in `RELEASES.md` and `PRIORITIES.md` to `0.12.x`.
+
+## 0.12.0 — 2026-12-23
+
+### Fixed
+
+- **P1-1–P1-9 audit gaps:** `@chainmcp/config`, `@chainmcp/json-navigation`, `@chainmcp/server`, and `@chainmcp/cli` persist a shared handle HMAC secret in storage (or accept `jsonNavigation.handles.secret`) so result handles survive restarts and resolve across replicas, use a random handle counter seed, allow the empty tenant scope in unpinned local servers, add a read-only `storage` readiness dependency, fix healthy `degradedReady` labeling on `/readyz`, resolve relative `--config` paths and generated tokenizer modules from the config directory, and emit stable error codes plus accurate `active` state from the gateway revision commands.
+
+### Security
+
+- Refreshed transitive dev dependencies (`vite`, `es-toolkit`) to clear high/critical `pnpm audit` findings.
+
+### Documentation
+
+- Updated `API_REFERENCE.md`, `CONFIGURATION.md`, `README.md`, and the JSON navigation, deployment, high-availability, limitations, and token-accounting docs, plus the CLI, config, json-navigation, and server API docs, and dropped the hardcoded release version from `RELEASES.md`.
+
 ## 0.11.0 — 2026-12-15
 
 ### Added

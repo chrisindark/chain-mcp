@@ -29,7 +29,10 @@ const WORKSPACE_PACKAGES = [
   "packages/storage/package.json",
 ];
 const ROOT_PACKAGE = "package.json";
+const ROADMAP = "ROADMAP.md";
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const ROADMAP_STATUS_VERSION =
+  /\*\*Status:\*\*[^\n]*`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`/;
 
 const checkOnly = process.argv.includes("--check");
 
@@ -47,6 +50,19 @@ function readPackage(relativePath) {
   };
 }
 
+function checkRoadmapVersion(version) {
+  const roadmap = readFileSync(
+    new URL(`../${ROADMAP}`, import.meta.url),
+    "utf8",
+  );
+  const roadmapVersion = roadmap.match(ROADMAP_STATUS_VERSION)?.[1];
+  if (roadmapVersion !== version) {
+    fail(
+      `${ROADMAP} status version is ${roadmapVersion ?? "missing"} but expected ${version}`,
+    );
+  }
+}
+
 const packages = WORKSPACE_PACKAGES.map(readPackage);
 const versions = new Set(packages.map(({ data }) => data.version));
 
@@ -62,15 +78,20 @@ if (typeof version !== "string" || !SEMVER.test(version)) {
 }
 
 const root = readPackage(ROOT_PACKAGE);
-if (root.data.version === version) {
+if (checkOnly) {
+  if (root.data.version !== version) {
+    fail(
+      `root package is at ${String(root.data.version)} but workspace packages are at ${version}`,
+    );
+  }
+  checkRoadmapVersion(version);
   console.log(`sync-version: root and workspace packages are at ${version}`);
   process.exit(0);
 }
 
-if (checkOnly) {
-  fail(
-    `root package is at ${String(root.data.version)} but workspace packages are at ${version}`,
-  );
+if (root.data.version === version) {
+  console.log(`sync-version: root and workspace packages are at ${version}`);
+  process.exit(0);
 }
 
 root.data.version = version;

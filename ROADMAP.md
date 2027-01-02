@@ -1,6 +1,6 @@
 # ChainMcp Roadmap
 
-**Status:** pre-1.0 (`0.13.0`) — all active milestones and priority items are complete or explicitly deferred.
+**Status:** pre-1.0 (`0.14.0`) — all active milestones and priority items are complete or explicitly deferred.
 **History:** full per-item write-ups from the retired `PRIORITIES.md` and earlier `ROADMAP.md` remain available in git history.
 
 This is the single source of truth for completed delivery, active work, and deferred items.
