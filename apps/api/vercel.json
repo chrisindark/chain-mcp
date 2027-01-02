@@ -1,0 +1,28 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "pnpm --filter @chainmcp/api... build",
+  "outputDirectory": "public",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "dist/**",
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "*": false,
+      "main": true,
+      "master": true,
+      "staging": true
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/index"
+    }
+  ]
+}

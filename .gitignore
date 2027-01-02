@@ -12,3 +12,7 @@ pnpm-debug.log*
 .claude/
 .repowise/
 /public/
+.next/
+*.tsbuildinfo
+apps/web/next-env.d.ts
+.kilo

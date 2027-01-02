@@ -273,31 +273,114 @@ answer any request. Consequences to design around:
   `/api`, so the project sets `path: "/api/mcp"` rather than the default
   `/mcp`.
 
-A complete deployment lives in
-[`examples/vercel-mcp`](../examples/vercel-mcp/README.md): the contract, handler
-builder and tests are in that package, and the repository root holds the two
-artifacts Vercel requires — `api/mcp.ts` (a two-line entry point) and
-`vercel.json` (build command and function limits). Because CLI deployments
-upload a single root directory, the repository root must be the Vercel project
-root for the workspace packages to be visible to the build.
+A handler-only MCP example lives in
+[`examples/vercel-mcp`](../examples/vercel-mcp/README.md). The repository's own
+Vercel deployments live under `apps/api` and `apps/web`; each has its own
+`vercel.json` and is deployed as a separate Vercel project whose Root Directory
+is set to that app. The former root `vercel.json` and `api/mcp.ts` entry point
+for `examples/vercel-mcp` were retired when the workspace adopted the `apps/*`
+layout. To deploy `examples/vercel-mcp` standalone, mount
+`createSingletonHandler()` from `examples/vercel-mcp/src/handler.ts` at
+`/api/mcp` with a matching `vercel.json`.
 
-```bash
-# from the repository root
-vercel link --yes --project <project-name>
-vercel deploy --prod --yes
-```
+- **`apps/api`** is the control-plane API: Supabase JWT verification,
+  tenant/contract/bundle persistence in PostgreSQL (`chain_mcp` schema), and
+  standalone MCP server zip export.
+  - Required environment: `SUPABASE_URL` (or explicit
+    `SUPABASE_JWKS_URI` plus `SUPABASE_JWT_ISSUER` for verified issuer
+    checking), `DATABASE_URL` (runtime `chainmcp_app` role; production fails
+    fast if it is missing instead of falling back to `DIRECT_URL`), and
+    `MIGRATION_DATABASE_URL` or `DIRECT_URL` for running migrations as the
+    schema owner.
+  - `APP_DB_PASSWORD` must be a strong non-default secret in production.
+    `db:migrate` applies it to `chainmcp_app` after migrations (or run
+    `pnpm --filter @chainmcp/api db:set-role-password`); both refuse the
+    public repository default when `NODE_ENV=production` or `VERCEL` is set.
+  - `DATABASE_POOL_MAX` should stay small on serverless (1–2).
+    `DATABASE_SSL_REJECT_UNAUTHORIZED` defaults to `true`; for Supabase set
+    `DATABASE_SSL_ROOT_CERT` to the Supabase root CA (inline PEM is supported
+    for Vercel, or a filesystem path for Docker) so the pooler certificate is
+    verified. `sslmode`/`sslrootcert` URL parameters are stripped before the
+    explicit SSL config is passed to `pg`, so URL parameters cannot override
+    the CA or verification mode.
+  - `ALLOWED_ORIGINS` is a comma-separated browser allowlist with no wildcard;
+    it must include the web app origin (including any preview origins you want
+    to work) or browser requests fail with `403 ORIGIN_FORBIDDEN`.
+  - `TRUST_PROXY` controls whether `X-Forwarded-For` is trusted for client IP
+    and rate-limit bucketing. It defaults to `true` on Vercel (where requests
+    arrive through the platform proxy) and `false` otherwise; set it to `true`
+    explicitly only when a trusted reverse proxy fronts a self-hosted API.
+- **`apps/web`** is the Next.js control plane. Required environment:
+  `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or
+  `NEXT_PUBLIC_SUPABASE_ANON_KEY`), and `NEXT_PUBLIC_API_URL`. By default the
+  app proxies `/api/*` through Next.js rewrites
+  (`NEXT_PUBLIC_API_PROXY=true`); the browser still sends `Origin`, so the web
+  origin must be in the API's `ALLOWED_ORIGINS`. Setting
+  `NEXT_PUBLIC_API_PROXY=false` calls the API directly and relies on the same
+  CORS allowlist. In Supabase Auth project settings, add the production web
+  domain (and preview domains if used) to Site URL / Redirect URLs with
+  `/auth/callback`.
+  - When this app shares a Supabase project with Echo-Gate, the user account
+    pool is shared across both products, but browser sessions stay isolated per
+    app via host-only cookies with the app-specific
+    `sb-chain-mcp-auth-token` name (override at build time with
+    `NEXT_PUBLIC_SUPABASE_COOKIE_NAME`). The control-plane database is also
+    isolated: all tables live in the `chain_mcp` schema, and RLS only permits
+    rows belonging to tenants where the verified JWT user is a member.
+- **Run migrations before deploying `apps/api`** with
+  `pnpm --filter @chainmcp/api db:migrate` (or `db:status`). Migrations use a
+  session-level advisory lock and create the app role, so set
+  `MIGRATION_DATABASE_URL` (or `DIRECT_URL`) to the database owner connection —
+  a direct connection or session pooler, not the transaction pooler on port 6543. Runtime `DATABASE_URL` uses the least-privilege `chainmcp_app` role
+  and may use the transaction pooler. Set `CHAINMCP_GENERATOR_VERSION` if you
+  want to pin the `@chainmcp/*` version written into exported zip archives;
+  otherwise it is read from the CLI package manifest.
+- **Health checks:** `apps/api` exposes two probes. `/api/v1/health` is the
+  readiness/dependency check: it checks Postgres, Redis when `REDIS_URL` is
+  configured, and Supabase config, and returns `503` when Postgres (or a
+  configured Redis) is unreachable. `/api/v1/health/live` is the
+  dependency-free liveness probe used by the container `HEALTHCHECK`,
+  `render.yaml`, and `railway.json`. On Vercel the readiness check checks
+  Postgres and reports Redis as `not_configured` unless `REDIS_URL` is set;
+  confirm the endpoint after each preview/production deploy.
+- **Deployment blueprints:** `render.yaml` defines the `chainmcp-api` web
+  service (Docker runtime on the `staging` branch, built from
+  `./apps/api/Dockerfile`) with `healthCheckPath: /api/v1/health/live`, and
+  `railway.json` builds the same Dockerfile with `deploy.healthcheckPath` set
+  to the same liveness path. Neither blueprint provisions a database; both
+  rely on the `apps/api` environment variables documented above.
 
-Git-triggered builds are restricted to `master` (production) and `staging`
-(preview): `git.deploymentEnabled` in `vercel.json` disables automatic
-deployments for every other branch (`*` and `**` together cover simple and
-slash-named branches), so feature branches create neither a preview nor a
-production deployment. Two caveats apply. Vercel only honours the setting when the project is connected to
-the repository, and CLI deployments ignore it because they upload a directory
-rather than a commit. The project's Production Branch must also be `master` in
-Vercel's settings; while it points at another branch, merges to that branch keep
-producing production deployments.
+Git-triggered builds for `apps/api` and `apps/web` are restricted to `main`,
+`master` (production), and `staging` (preview): `git.deploymentEnabled` in each
+app's `vercel.json` disables automatic deployments for every other branch (`*`
+and `**` together cover simple and slash-named branches), so feature branches
+create neither a preview nor a production deployment. Two caveats apply. Vercel
+only honours the setting when the project is connected to the repository, and
+CLI deployments ignore it because they upload a directory rather than a commit.
+The project's Production Branch must also be `master` in Vercel's settings;
+while it points at another branch, merges to that branch keep producing
+production deployments.
 
-Configuration is environment-driven and validated at first request:
+Store environment variables in Vercel Project Settings > Environment Variables
+per environment (Production for `master`/`main`, Preview for `staging`/PRs,
+Development for `vercel dev`), or via `vercel env add <NAME> <environment>`.
+Redeploy after changes; environment changes do not apply to existing
+deployments. For local runs, copy each app's `.env.example` to `.env.local`
+(gitignored): `pnpm dev:api`, `db:migrate`, and `db:set-role-password` load
+`apps/api` env files using the documented `NODE_ENV` precedence (so
+`.env.development` can take precedence over `.env.local`), while `next dev`
+loads `apps/web/.env.local`. `pnpm dev:infra` starts the local Postgres/Redis
+containers and runs the Compose `migrate` service (which applies
+`APP_DB_PASSWORD` to `chainmcp_app`); see `compose.yaml`. Reset local volumes
+with `docker compose down -v` if an older edited migration left checksum drift.
+
+For the step-by-step Docker Compose, Vercel, Render Free (`render.yaml`), and
+Railway (`railway.json`) deployment runbooks — including environment variable
+parity with `apps/api/src/config.ts`, migration commands, and `/api/v1/health`
+`curl` checks — see
+[`docs/render-railway-deploy.md`](./render-railway-deploy.md).
+
+The `examples/vercel-mcp` handler example uses its own environment:
 
 - `CHAINMCP_INBOUND_TOKEN` — bearer token(s) MCP clients must present, comma
   separated. Required unless the next variable is set.
@@ -306,13 +389,6 @@ Configuration is environment-driven and validated at first request:
 - `PETSTORE_BASE_URL` — overrides the upstream base URL the compiled tools call.
   The destination allowlist is derived from it, so SSRF protection follows the
   configured host.
-
-Store tokens in Vercel Project Settings > Environment Variables per environment
-(Production for `master`/`main`, Preview for `staging`/PRs, Development for
-`vercel dev`), or via `vercel env add CHAINMCP_INBOUND_TOKEN <environment>`.
-Redeploy after changes; environment changes do not apply to existing deployments.
-For local runs, copy `.env.example` (or `examples/vercel-mcp/.env.example`) to
-`.env.local` (gitignored); Vercel CLI also reads `.env.local`.
 
 ### Upstream Credentials
 

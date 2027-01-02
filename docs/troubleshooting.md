@@ -11,7 +11,7 @@ ChainMcp maps internal exceptions to safe, stable error codes exposed across the
 - **Symptom:** MCP client receives `TOOL_NOT_FOUND: Tool not found`.
 - **Causes:**
   1. The requested tool name is not registered.
-  2. In **multi-tenant gateway mode**, the caller belongs to Tenant A, but the tool is owned by Tenant B. By design ([ADR 0008](file:///Users/christopherpaul/projects/chain-mcp/docs/adr/0008-mcp-authorization-mapping.md)), cross-tenant tools fail closed as `TOOL_NOT_FOUND` to prevent inventory enumeration.
+  2. In **multi-tenant gateway mode**, the caller belongs to Tenant A, but the tool is owned by Tenant B. By design ([ADR 0008](adr/0008-mcp-authorization-mapping.md)), cross-tenant tools fail closed as `TOOL_NOT_FOUND` to prevent inventory enumeration.
   3. The contract revision containing the tool was disabled or rolled back.
 - **Resolution:**
   - Verify tool registration in the server or gateway active revision (`gateway.getRegistry().getActiveRevision(tenantId, contractName)`).

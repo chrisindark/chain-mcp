@@ -3,7 +3,7 @@
 ## Non-Negotiable Invariants
 
 1. **Documentation is Product Specification**: Never invent capabilities, change interfaces silently, or mark tasks done without running tests.
-2. **Strict Scope Control**: Implement one bounded priority item at a time from `PRIORITIES.md`. Do not attempt to finish the whole backlog in one turn.
+2. **Strict Scope Control**: Implement one bounded item at a time from `ROADMAP.md`. Do not attempt to finish the whole backlog in one turn.
 3. **Security Invariants**:
    - Never cache writes; mutations must never be cached.
    - Enforce SSRF protection on upstream URLs.

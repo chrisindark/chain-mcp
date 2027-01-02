@@ -4,15 +4,14 @@ Contributions should improve ChainMcp without compromising its security or porta
 
 ## Before contributing
 
-Read `PRIORITIES.md`, `ARCHITECTURE.md`, `DEVELOPMENT.md`, and `SECURITY.md`.
-`PRIORITIES.md` is the active, ordered work queue; `ROADMAP.md` is the
-historical milestone record.
+Read `ROADMAP.md`, `ARCHITECTURE.md`, `DEVELOPMENT.md`, and `SECURITY.md`.
+`ROADMAP.md` tracks completed milestones, the active queue, and deferred items.
 
 For changes that affect public interfaces or system design, propose an architecture decision record before implementation.
 
 ## Issue intake
 
-Active work is ordered in `PRIORITIES.md`. An item enters that file only when at
+Active work is tracked in `ROADMAP.md`. An item enters that file only when at
 least one is true:
 
 1. It is reproducible in this repository with a failing test.

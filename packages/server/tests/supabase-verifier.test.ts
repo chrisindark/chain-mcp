@@ -104,6 +104,9 @@ describe("createSupabaseJwtVerifier", () => {
     );
     expect(success.context.tenantId).toBe("tenant-oregon");
     expect(success.context.principal.id).toBe("user-123");
+    expect(success.context.principal.attributes).toEqual({
+      email: "user@example.com",
+    });
     expect(success.authInfo?.extra).toEqual({
       tenantId: "tenant-oregon",
       principalId: "user-123",

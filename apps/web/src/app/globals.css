@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-ring: var(--ring);
+}
+
+:root {
+  --primary: #be123c;
+  --primary-foreground: #ffffff;
+  --accent: #fff1f2;
+  --accent-foreground: #9f1239;
+  --ring: #e11d48;
+  color-scheme: light;
+}
+
+.dark {
+  --primary: #fb7185;
+  --primary-foreground: #1a0509;
+  --accent: #2a1118;
+  --accent-foreground: #fecdd3;
+  --ring: #fb7185;
+  color-scheme: dark;
+}
+
+body {
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.35rem;
+  text-decoration-color: var(--primary);
+}
+
+[aria-current="page"].bg-primary {
+  text-decoration: none;
+}

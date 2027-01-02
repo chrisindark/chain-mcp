@@ -32,6 +32,11 @@ import type { ProjectManifest } from "./types.js";
 import { getCliVersion } from "./version.js";
 import { createZipArchive, type ZipEntry } from "./zip.js";
 
+export interface BundleZipArchiveOptions {
+  /** Override the generator/dependency version instead of reading CLI package.json. */
+  readonly version?: string | undefined;
+}
+
 export interface BundleZipArchiveResult {
   readonly fileName: string;
   readonly contentType: "application/zip";
@@ -94,8 +99,12 @@ function descriptorsFromCompiled(
 
 export async function createBundleZipArchive(
   input: DeclarativeAdminBundleExportInput,
+  options?: BundleZipArchiveOptions,
 ): Promise<BundleZipArchiveResult> {
-  const version = await getCliVersion();
+  const version =
+    options?.version !== undefined && options.version.trim().length > 0
+      ? options.version.trim()
+      : await getCliVersion();
   const descriptorSources = new Map<string, DeclarativeToolDescriptor[]>();
   for (const source of input.sources) {
     const key = `${source.contractName}\u0000${source.revisionId}`;

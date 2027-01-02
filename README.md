@@ -137,10 +137,9 @@ These are initial architectural choices and may change through documented archit
 
 ## Repository documentation
 
-- **`PRIORITIES.md`**: Active work queue for the local-first 1.0, ordered high to low priority (supersedes the retired remediation plan and raw triage).
+- **`ROADMAP.md`**: Consolidated delivery record, active queue, and deferred items.
 - **`docs/product-guide.md`**: Complete plain-English product guide, visual architecture, metrics, caching, and adoption
 - **`docs/README.md`**: Complete documentation index and topic map
-- `ROADMAP.md`: historical milestone record and acceptance criteria
 - `docs/getting-started.md`: runnable end-to-end example and Inspector commands
 - `docs/declarative-tools.md`: versioned declarative HTTP tool descriptors and their execution guarantees
 - `docs/declarative-admin.md`: self-hosted admin API and console for validating, previewing, and publishing descriptors

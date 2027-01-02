@@ -100,6 +100,13 @@ export {
 } from "./manifest.js";
 
 export {
+  createBundleZipArchive,
+  type BundleZipArchiveOptions,
+  type BundleZipArchiveResult,
+} from "./bundle-archive.js";
+export { createZipArchive, type ZipEntry } from "./zip.js";
+
+export {
   CHAINMCP_PACKAGE_DEPENDENCIES,
   renderConfigYaml,
   renderDockerfile,

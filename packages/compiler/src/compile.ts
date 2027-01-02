@@ -27,6 +27,7 @@ import {
   parseSecuritySchemes,
 } from "./security.js";
 import type {
+  AuthHeaderPolicy,
   CompileDiff,
   CompileDiagnostic,
   CompileManifest,
@@ -108,13 +109,11 @@ const PARAMETER_KEYS = new Set<string>([
 const RESPONSE_KEYS = new Set(["description", "headers", "links", "content"]);
 
 /**
- * Header inputs that would let an MCP caller choose upstream transport
- * credentials or framing. Upstream credentials are separate from inbound
- * identity (Milestone 5), so these are never exposed as tool arguments.
+ * Header inputs that control upstream transport/framing. These can never be
+ * MCP tool arguments and remain hard errors.
  */
-const FORBIDDEN_HEADER_PARAMETERS = new Set([
+const TRANSPORT_HEADER_PARAMETERS = new Set([
   "accept",
-  "authorization",
   "connection",
   "content-encoding",
   "content-length",
@@ -122,7 +121,6 @@ const FORBIDDEN_HEADER_PARAMETERS = new Set([
   "cookie",
   "expect",
   "host",
-  "proxy-authorization",
   "proxy-connection",
   "set-cookie",
   "te",
@@ -132,6 +130,90 @@ const FORBIDDEN_HEADER_PARAMETERS = new Set([
   "user-agent",
 ]);
 
+const CREDENTIAL_HEADER_NAMES = new Set([
+  "authorization",
+  "proxy-authorization",
+  "x-api-key",
+  "api-key",
+  "x-admin-key",
+  "admin-key",
+  "x-auth-token",
+  "x-access-token",
+  "x-session-token",
+  "x-service-key",
+  "x-secret-key",
+]);
+
+const CREDENTIAL_HEADER_PATTERN =
+  /^(?:x-)?(?:[a-z0-9]+[-_])*(?:api|admin|auth|access|session|bearer|secret|service)[-_](?:key|token)$/;
+
+function matchingHeaderSecuritySchemes(
+  headerName: string,
+  schemes: Readonly<Record<string, CompiledSecurityScheme>>,
+): string[] {
+  const lower = headerName.toLowerCase();
+  const matched: string[] = [];
+  for (const [name, scheme] of Object.entries(schemes)) {
+    if (
+      scheme.type === "apiKey" &&
+      scheme.parameterLocation === "header" &&
+      scheme.parameterName?.toLowerCase() === lower
+    ) {
+      matched.push(name);
+    } else if (
+      scheme.type === "http" &&
+      lower === "authorization" &&
+      (scheme.scheme?.toLowerCase() === "bearer" ||
+        scheme.scheme?.toLowerCase() === "basic")
+    ) {
+      matched.push(name);
+    }
+  }
+  return matched.sort(compareCodeUnits);
+}
+
+function isCredentialHeaderParameter(
+  headerName: string,
+  schemes: Readonly<Record<string, CompiledSecurityScheme>>,
+): boolean {
+  const lower = headerName.toLowerCase();
+  return (
+    CREDENTIAL_HEADER_NAMES.has(lower) ||
+    CREDENTIAL_HEADER_PATTERN.test(lower) ||
+    matchingHeaderSecuritySchemes(headerName, schemes).length > 0
+  );
+}
+
+function inferHeaderSecurityScheme(
+  headerName: string,
+  schemes: Record<string, CompiledSecurityScheme>,
+): string {
+  let baseName = headerName;
+  if (Object.hasOwn(schemes, baseName)) baseName = `${headerName}Header`;
+  let name = baseName;
+  let suffix = 2;
+  while (Object.hasOwn(schemes, name)) {
+    name = `${baseName}${suffix}`;
+    suffix += 1;
+  }
+  schemes[name] =
+    headerName.toLowerCase() === "authorization"
+      ? {
+          name,
+          type: "http",
+          scheme: "bearer",
+          description: `Inferred from Authorization header parameter`,
+        }
+      : {
+          name,
+          type: "apiKey",
+          parameterName: headerName,
+          parameterLocation: "header",
+          description: `Inferred from ${headerName} header parameter`,
+        };
+  return name;
+}
+
 interface NormalizedOptions {
   strict: boolean;
   includeDeprecated: boolean;
@@ -139,6 +221,7 @@ interface NormalizedOptions {
   maxRefDepth: number;
   maxOperations: number;
   externalDocuments: Record<string, Record<string, unknown>>;
+  authHeaderPolicy: AuthHeaderPolicy;
 }
 
 interface ParameterInfo {
@@ -149,6 +232,7 @@ interface ParameterInfo {
   style?: string;
   explode?: boolean;
   description?: string;
+  location: string;
 }
 
 interface InternalRequestBody {
@@ -222,9 +306,11 @@ export function compileOpenApi(
     });
   }
 
-  const securitySchemes = parseSecuritySchemes(document, version, diagnostics, {
-    strict: settings.strict,
-  });
+  const securitySchemes: Record<string, CompiledSecurityScheme> = {
+    ...parseSecuritySchemes(document, version, diagnostics, {
+      strict: settings.strict,
+    }),
+  };
   const documentServers = parseServersField(
     document.servers,
     diagnostics,
@@ -429,7 +515,7 @@ interface CompileOperationArguments {
   pathParameters: ReadonlyMap<string, ParameterInfo> | undefined;
   pathParametersValid: boolean;
   pathItemWarnings: readonly CompileDiagnostic[];
-  securitySchemes: Readonly<Record<string, CompiledSecurityScheme>>;
+  securitySchemes: Record<string, CompiledSecurityScheme>;
   globalSecurity: readonly SecurityRequirement[];
   globalSecurityLocation: string;
   pathItemServers?: readonly CompiledServer[] | undefined;
@@ -542,12 +628,100 @@ function compileOperation(
   const merged = new Map(pathParameters ?? []);
   for (const [key, value] of operationParameters) merged.set(key, value);
 
+  const explicitSecurity = Object.hasOwn(rawOperation, "security");
+  const resolvedSecurity = resolveOperationSecurity(
+    rawOperation,
+    securitySchemes,
+    globalSecurity,
+    globalSecurityLocation,
+    diagnostics,
+    operationLocation,
+  );
+  if (resolvedSecurity === undefined) return undefined;
+  let effectiveRequirements = resolvedSecurity.requirements;
+  let effectiveSecurityLocation = resolvedSecurity.location;
+  const canInferSecurity =
+    settings.authHeaderPolicy === "map" &&
+    !explicitSecurity &&
+    globalSecurity.length === 0;
+  const requiredCredentialSchemes = new Set<string>();
+  const optionalCredentialSchemes = new Set<string>();
+
   const propertyEntries: Array<[string, JsonSchema]> = [];
   const propertyNames = new Set<string>();
   const required: string[] = [];
+  const usableParameters: ParameterInfo[] = [];
+  let credentialHeaderRejected = false;
   for (const parameter of [...merged.values()].sort((left, right) =>
     compareCodeUnits(left.name, right.name),
   )) {
+    if (
+      parameter.in === "header" &&
+      isCredentialHeaderParameter(parameter.name, securitySchemes)
+    ) {
+      const matchedSchemes = matchingHeaderSecuritySchemes(
+        parameter.name,
+        securitySchemes,
+      );
+      if (settings.authHeaderPolicy === "reject") {
+        diagnostics.push({
+          severity: "error",
+          code: "PARAMETER_UNSUPPORTED",
+          message: `Header parameter '${parameter.name}' is transport- or credential-controlled and cannot be a tool input`,
+          location: parameter.location,
+        });
+        credentialHeaderRejected = true;
+        continue;
+      }
+      if (settings.authHeaderPolicy === "strip") {
+        diagnostics.push({
+          severity: "warning",
+          code: "PARAMETER_UNSUPPORTED",
+          message: `Credential header parameter '${parameter.name}' is transport- or credential-controlled and was stripped from tool inputs (authHeaderPolicy: strip)`,
+          location: parameter.location,
+        });
+        continue;
+      }
+      if (!canInferSecurity) {
+        diagnostics.push({
+          severity: "warning",
+          code: "PARAMETER_UNSUPPORTED",
+          message: `Credential header parameter '${parameter.name}' is transport- or credential-controlled and was stripped from tool inputs; existing security requirements are unchanged`,
+          location: parameter.location,
+        });
+        continue;
+      }
+      let mappedSchemes = matchedSchemes;
+      if (mappedSchemes.length === 0) {
+        const inferred = inferHeaderSecurityScheme(
+          parameter.name,
+          securitySchemes,
+        );
+        mappedSchemes = [inferred];
+        diagnostics.push({
+          severity: "warning",
+          code: "PARAMETER_UNSUPPORTED",
+          message: `Credential header parameter '${parameter.name}' is transport- or credential-controlled and was stripped from tool inputs; inferred security scheme '${inferred}'`,
+          location: parameter.location,
+        });
+      } else {
+        diagnostics.push({
+          severity: "warning",
+          code: "PARAMETER_UNSUPPORTED",
+          message: `Credential header parameter '${parameter.name}' is transport- or credential-controlled and was stripped from tool inputs; mapped to security scheme${mappedSchemes.length === 1 ? "" : "s"} ${mappedSchemes.map((name) => `'${name}'`).join(", ")}`,
+          location: parameter.location,
+        });
+      }
+      if (parameter.required) {
+        const first = mappedSchemes[0];
+        if (first !== undefined) requiredCredentialSchemes.add(first);
+      } else {
+        for (const schemeName of mappedSchemes) {
+          optionalCredentialSchemes.add(schemeName);
+        }
+      }
+      continue;
+    }
     if (propertyNames.has(parameter.name)) {
       diagnostics.push({
         severity: "error",
@@ -563,7 +737,46 @@ function compileOperation(
       withDescription(parameter.schema, parameter.description),
     ]);
     if (parameter.required) required.push(parameter.name);
+    usableParameters.push(parameter);
   }
+  if (credentialHeaderRejected) return undefined;
+
+  if (
+    canInferSecurity &&
+    (requiredCredentialSchemes.size > 0 || optionalCredentialSchemes.size > 0)
+  ) {
+    const inferred: SecurityRequirement[] = [];
+    if (requiredCredentialSchemes.size > 0) {
+      inferred.push(
+        Object.freeze(
+          Object.fromEntries(
+            [...requiredCredentialSchemes]
+              .sort(compareCodeUnits)
+              .map((name) => [name, []]),
+          ),
+        ) as SecurityRequirement,
+      );
+    } else {
+      for (const name of [...optionalCredentialSchemes].sort(
+        compareCodeUnits,
+      )) {
+        inferred.push(Object.freeze({ [name]: [] }) as SecurityRequirement);
+      }
+      // Optional credential headers do not make authentication mandatory.
+      inferred.push(Object.freeze({}) as SecurityRequirement);
+    }
+    effectiveRequirements = Object.freeze(inferred);
+    effectiveSecurityLocation = operationLocation;
+  }
+  const authentication = buildAuthenticationPolicy(
+    effectiveRequirements,
+    securitySchemes,
+    settings.strict,
+    diagnostics,
+    effectiveSecurityLocation,
+  );
+  if (authentication === undefined) return undefined;
+  const security = effectiveRequirements;
 
   const bodyStart = diagnostics.length;
   const body =
@@ -611,25 +824,6 @@ function compileOperation(
     if (body.required) required.push("body");
   }
 
-  const resolvedSecurity = resolveOperationSecurity(
-    rawOperation,
-    securitySchemes,
-    globalSecurity,
-    globalSecurityLocation,
-    diagnostics,
-    operationLocation,
-  );
-  if (resolvedSecurity === undefined) return undefined;
-  const authentication = buildAuthenticationPolicy(
-    resolvedSecurity.requirements,
-    securitySchemes,
-    settings.strict,
-    diagnostics,
-    resolvedSecurity.location,
-  );
-  if (authentication === undefined) return undefined;
-  const security = resolvedSecurity.requirements;
-
   const sortedProperties = Object.fromEntries(
     propertyEntries.sort(([left], [right]) => compareCodeUnits(left, right)),
   );
@@ -673,7 +867,7 @@ function compileOperation(
   const operation: OperationPolicy = {};
   if (hasError(diagnostics, operationStart)) return undefined;
 
-  const parameters = [...merged.values()]
+  const parameters = [...usableParameters]
     .map((parameter) => ({
       name: parameter.name,
       in: parameter.in,
@@ -805,7 +999,7 @@ function collectParameters(
     }
     if (
       parameterIn === "header" &&
-      FORBIDDEN_HEADER_PARAMETERS.has(parameter.name.toLowerCase())
+      TRANSPORT_HEADER_PARAMETERS.has(parameter.name.toLowerCase())
     ) {
       diagnostics.push({
         severity: "error",
@@ -1112,6 +1306,7 @@ function collectParameters(
       in: parameterIn,
       schema,
       required,
+      location: parameterLocation,
       ...(typeof parameter.style === "string"
         ? { style: parameter.style }
         : {}),
@@ -1756,9 +1951,20 @@ function normalizeOptions(options: CompileOptions): NormalizedOptions {
   ) {
     throw new TypeError("Compile option 'includeDeprecated' must be a boolean");
   }
+  if (
+    options.authHeaderPolicy !== undefined &&
+    options.authHeaderPolicy !== "map" &&
+    options.authHeaderPolicy !== "strip" &&
+    options.authHeaderPolicy !== "reject"
+  ) {
+    throw new TypeError(
+      "Compile option 'authHeaderPolicy' must be 'map', 'strip', or 'reject'",
+    );
+  }
   return {
     strict: options.strict ?? true,
     includeDeprecated: options.includeDeprecated ?? false,
+    authHeaderPolicy: options.authHeaderPolicy ?? "map",
     maxSourceBytes: boundedInteger(
       "maxSourceBytes",
       options.maxSourceBytes,

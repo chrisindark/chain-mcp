@@ -78,7 +78,19 @@ export interface CompileOptions {
    * rejected with `REF_REMOTE_UNSUPPORTED`.
    */
   externalDocuments?: Record<string, Record<string, unknown>>;
+  /**
+   * How credential-carrying header parameters (Authorization, API keys, etc.)
+   * are handled. They are never exposed as tool inputs.
+   *
+   * - `"map"` (default): strip the parameter and map it to a matching OpenAPI
+   *   security scheme, or synthesize one when no scheme is declared.
+   * - `"strip"`: strip the parameter with a warning without changing security.
+   * - `"reject"`: emit an error and omit the operation (legacy strict behavior).
+   */
+  authHeaderPolicy?: AuthHeaderPolicy;
 }
+
+export type AuthHeaderPolicy = "map" | "strip" | "reject";
 
 /**
  * One alternative in an OpenAPI `security` array. Keys are scheme names and

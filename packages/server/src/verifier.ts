@@ -52,6 +52,7 @@ export interface InboundPrincipalConfig {
   tenantId: string;
   principalId: string;
   scopes?: string[] | undefined;
+  email?: string | undefined;
 }
 
 export interface BearerTokenVerifierOptions {
@@ -99,10 +100,22 @@ function validatePrincipal(
     }
     scopes = candidate.scopes as string[];
   }
+  let email: string | undefined;
+  if (candidate.email !== undefined) {
+    if (typeof candidate.email !== "string") {
+      return undefined;
+    }
+    const normalized = candidate.email.trim().toLowerCase();
+    if (normalized.length === 0 || normalized.length > 320) {
+      return undefined;
+    }
+    email = normalized;
+  }
   return {
     tenantId: candidate.tenantId,
     principalId: candidate.principalId,
     scopes,
+    ...(email !== undefined ? { email } : {}),
   };
 }
 
@@ -140,6 +153,9 @@ export function createBearerTokenVerifier(
         principal: {
           id: matched.principalId,
           scopes,
+          ...(matched.email !== undefined
+            ? { attributes: { email: matched.email } }
+            : {}),
         },
       };
 
@@ -208,6 +224,9 @@ export function createApiKeyVerifier(
         principal: {
           id: matched.principalId,
           scopes,
+          ...(matched.email !== undefined
+            ? { attributes: { email: matched.email } }
+            : {}),
         },
       };
 
@@ -518,7 +537,16 @@ export function createJwtVerifier(
           scopes = payload.scope.split(" ").filter(Boolean);
         }
 
-        principal = validatePrincipal({ tenantId, principalId, scopes });
+        const email =
+          typeof payload.email === "string" && payload.email.trim().length > 0
+            ? payload.email.trim().toLowerCase()
+            : undefined;
+        principal = validatePrincipal({
+          tenantId,
+          principalId,
+          scopes,
+          ...(email !== undefined ? { email } : {}),
+        });
       }
 
       if (!principal) return undefined;
@@ -530,6 +558,9 @@ export function createJwtVerifier(
         principal: {
           id: principal.principalId,
           scopes,
+          ...(principal.email !== undefined
+            ? { attributes: { email: principal.email } }
+            : {}),
         },
       };
 

@@ -1,6 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 
-const PACKAGE_JSON_URL = new URL("../package.json", import.meta.url);
+const require = createRequire(import.meta.url);
 
 let cachedVersion: Promise<string> | undefined;
 
@@ -10,9 +10,9 @@ const SEMVER_PATTERN =
 /**
  * Reads the CLI's own version from its `package.json`.
  *
- * The file is resolved relative to this module, so the same URL works from
- * `src/` during development and from `dist/` after build. The value is cached;
- * a failed read is not cached so a later call can retry.
+ * The package manifest is loaded through a literal `require` so bundlers and
+ * serverless tracers include it alongside the emitted module. The value is
+ * cached; a failed read is not cached so a later call can retry.
  */
 export function getCliVersion(): Promise<string> {
   cachedVersion ??= readVersion().catch((error: unknown) => {
@@ -23,8 +23,7 @@ export function getCliVersion(): Promise<string> {
 }
 
 async function readVersion(): Promise<string> {
-  const raw = await readFile(PACKAGE_JSON_URL, "utf8");
-  const parsed: unknown = JSON.parse(raw);
+  const parsed: unknown = require("../package.json");
   if (typeof parsed !== "object" || parsed === null) {
     throw new Error("CLI package.json must contain a JSON object");
   }

@@ -1,5 +1,19 @@
 # @chainmcp/config
 
+## 0.14.0
+
+### Patch Changes
+
+- Updated dependencies [ab82647]
+  - @chainmcp/core@0.14.0
+  - @chainmcp/storage@0.14.0
+  - @chainmcp/analytics@0.14.0
+  - @chainmcp/auth@0.14.0
+  - @chainmcp/cache-redis@0.14.0
+  - @chainmcp/executor@0.14.0
+  - @chainmcp/json-navigation@0.14.0
+  - @chainmcp/rate-limit@0.14.0
+
 ## 0.13.0
 
 ### Patch Changes

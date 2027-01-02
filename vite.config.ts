@@ -88,6 +88,8 @@ export default defineConfig({
     include: [
       "packages/*/tests/**/*.test.ts",
       "packages/*/src/**/*.{test,spec}.ts",
+      "apps/*/tests/**/*.{test,spec}.{ts,tsx,js,jsx}",
+      "apps/*/src/**/*.{test,spec}.{ts,tsx,js,jsx}",
       // Package-level `vitest run` (pnpm -r test) uses the package as root.
       "tests/**/*.{test,spec}.ts",
       "src/**/*.{test,spec}.{ts,tsx,js,jsx}",

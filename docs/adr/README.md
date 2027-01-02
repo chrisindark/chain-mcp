@@ -64,4 +64,4 @@ new commitments. Mark new decisions as proposed until reviewed.
 
 ADRs 0005–0007, 0009–0018, 0020–0023, and 0038 were ratified as accepted on
 2026-12-15 after an implementation audit; open follow-up items remain tracked
-in each ADR and in `PRIORITIES.md` / `docs/limitations.md`.
+in each ADR and in `ROADMAP.md` / `docs/limitations.md`.
