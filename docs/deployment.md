@@ -374,6 +374,12 @@ containers and runs the Compose `migrate` service (which applies
 `APP_DB_PASSWORD` to `chainmcp_app`); see `compose.yaml`. Reset local volumes
 with `docker compose down -v` if an older edited migration left checksum drift.
 
+For the step-by-step Docker Compose, Vercel, Render Free (`render.yaml`), and
+Railway (`railway.json`) deployment runbooks — including environment variable
+parity with `apps/api/src/config.ts`, migration commands, and `/api/v1/health`
+`curl` checks — see
+[`docs/render-railway-deploy.md`](./render-railway-deploy.md).
+
 The `examples/vercel-mcp` handler example uses its own environment:
 
 - `CHAINMCP_INBOUND_TOKEN` — bearer token(s) MCP clients must present, comma

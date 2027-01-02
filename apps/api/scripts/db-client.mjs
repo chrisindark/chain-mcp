@@ -36,7 +36,8 @@ export function isProductionRuntime(env = process.env) {
   return (
     env.NODE_ENV?.trim().toLowerCase() === "production" ||
     env.VERCEL?.trim().toLowerCase() === "1" ||
-    env.VERCEL?.trim().toLowerCase() === "true"
+    env.VERCEL?.trim().toLowerCase() === "true" ||
+    env.VERCEL?.trim().toLowerCase() === "yes"
   );
 }
 

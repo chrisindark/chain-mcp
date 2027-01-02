@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   assertAppDbPasswordAllowed,
+  isProductionRuntime,
   parseMigrationArgs,
   resolveMigrationTarget,
   selectMigrationsUpTo,
@@ -147,6 +148,16 @@ describe("migration database safety helpers", () => {
     expect(url.searchParams.get("options")).toBe("-csearch_path=public");
   });
 
+  it("treats every production/Vercel spelling as a production runtime", () => {
+    expect(isProductionRuntime({ NODE_ENV: "production" })).toBe(true);
+    expect(isProductionRuntime({ NODE_ENV: " Production " })).toBe(true);
+    expect(isProductionRuntime({ VERCEL: "1" })).toBe(true);
+    expect(isProductionRuntime({ VERCEL: "true" })).toBe(true);
+    expect(isProductionRuntime({ VERCEL: "YES" })).toBe(true);
+    expect(isProductionRuntime({ NODE_ENV: "development" })).toBe(false);
+    expect(isProductionRuntime({ VERCEL: "0" })).toBe(false);
+  });
+
   it("refuses the default app password in production but permits it for local development", () => {
     expect(() =>
       assertAppDbPasswordAllowed("chainmcp_app", { NODE_ENV: "development" }),
@@ -156,6 +167,9 @@ describe("migration database safety helpers", () => {
     ).toThrow(/default chainmcp_app password/i);
     expect(() =>
       assertAppDbPasswordAllowed("chainmcp_app", { VERCEL: "1" }),
+    ).toThrow(/default chainmcp_app password/i);
+    expect(() =>
+      assertAppDbPasswordAllowed("chainmcp_app", { VERCEL: "yes" }),
     ).toThrow(/default chainmcp_app password/i);
     expect(() =>
       assertAppDbPasswordAllowed("", { NODE_ENV: "development" }),
